@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["crates/rwsl-core", "crates/rwsl-service", "crates/rwsl-cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["gyy147852qq-boop"]
+repository = "https://github.com/gyy147852qq-boop/rwsl"
+rust-version = "1.74"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"
+panic = "abort"
