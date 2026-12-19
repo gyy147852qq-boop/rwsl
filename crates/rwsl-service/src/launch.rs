@@ -37,10 +37,17 @@ const LXSS_HANDLE_INPUT: i32 = 1;
 const LXSS_HANDLE_OUTPUT: i32 = 2;
 const LXSS_HANDLE_USE_CONSOLE: u32 = 0;
 
-/// `LXSS_LAUNCH_FLAG_*` from `src/windows/common/helpers.hpp`.
-const LAUNCH_FLAG_ENABLE_INTEROP: u32 = 0x1;
-const LAUNCH_FLAG_TRANSLATE_ENVIRONMENT: u32 = 0x2;
-const LAUNCH_FLAG_SHELL_LOGIN: u32 = 0x8;
+/// `LXSS_CREATE_INSTANCE_FLAGS_*` — the bit field passed as `Flags` to
+/// `CreateLxProcess` (and `CreateInstance`). Note that `wsl.exe`'s own
+/// `LXSS_LAUNCH_FLAG_*` values are client-side only; before calling the
+/// service it converts them into these instance flags (`svccomm.cpp`,
+/// `LaunchProcess`). The meanings below were verified against WSL 3.0.1.0:
+/// `0x2` (OPEN_EXISTING) → `E_NOT_SET` when the distro is not running,
+/// `0x4` (IGNORE_CLIENT) → accepted, `0x8` (USE_SYSTEM_DISTRO) → jumps into
+/// the WSLg system distro, `0x10` (SHELL_LOGIN) → `E_INVALIDARG` if a
+/// filename is given and `-bash` (login shell) when none is.
+const CREATE_INSTANCE_ALLOW_FS_UPGRADE: u32 = 0x1;
+const CREATE_INSTANCE_SHELL_LOGIN: u32 = 0x10;
 
 /// `LX_MESSAGE_TYPE` values from `src/shared/inc/lxinitshared.h`.
 const LX_INIT_MESSAGE_CREATE_PROCESS_UTILITY_VM: u32 = 8;
@@ -105,15 +112,15 @@ pub fn launch(req: &LaunchRequest) -> Result<i32, Error> {
     let nt_path = expand_environment("%PATH%");
     let environment = environment_block();
 
-    let mut flags = LAUNCH_FLAG_ENABLE_INTEROP | LAUNCH_FLAG_TRANSLATE_ENVIRONMENT;
+    let mut flags = CREATE_INSTANCE_ALLOW_FS_UPGRADE;
     if req.shell_login {
-        flags |= LAUNCH_FLAG_SHELL_LOGIN;
+        flags |= CREATE_INSTANCE_SHELL_LOGIN;
     }
 
     // When no command is given wsl.exe first calls CreateInstance so that a
     // pending filesystem upgrade surfaces before CreateLxProcess.
     if req.args.is_empty() {
-        session.create_instance(req.distro.as_ref(), 0)?;
+        session.create_instance(req.distro.as_ref(), CREATE_INSTANCE_ALLOW_FS_UPGRADE)?;
     }
 
     let proc = session.create_lx_process(&CreateLxProcessRequest {
