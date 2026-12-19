@@ -18,6 +18,8 @@
 //! For WSL 1 the service returns a real process handle; we wait on it and
 //! decode the wait status (`WIFEXITED` → `status >> 8`).
 
+use core::ffi::c_void;
+use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -139,8 +141,8 @@ pub fn launch(req: &LaunchRequest) -> Result<i32, Error> {
     })?;
 
     let code = if let Some(process) = proc.process.as_ref() {
-        // WSL 1: the service returns a real process handle.
-        wait_wsl1_process(process)
+        // WSL 1: the service returns a real LX process handle.
+        wait_wsl1_process(process)?
     } else {
         run_vm_mode(proc, stdin, stdout, stderr, stdout_is_console, console.output_handle())?
     };
@@ -184,20 +186,43 @@ fn nt_console_handle() -> u32 {
     }
 }
 
-/// WSL 1: wait for the returned process handle and decode the wait status.
-fn wait_wsl1_process(process: &OwnedHandle) -> i32 {
-    unsafe {
-        WaitForSingleObject(process.raw(), INFINITE);
+/// `LXBUS_IPC_LX_PROCESS_IOCTL_WAIT_FOR_TERMINATION` from `lxbusapi.h`:
+/// `CTL_CODE(FILE_DEVICE_UNKNOWN, 52, METHOD_NEITHER, FILE_ANY_ACCESS)`.
+const IOCTL_LXBUS_WAIT_FOR_TERMINATION: u32 = 0x0022_00D3;
+
+/// WSL 1: wait for the returned LX process handle to terminate and decode
+/// its wait status.
+///
+/// The handle is not a regular Win32 process handle: `wsl.exe` waits on it by
+/// issuing the lxbus IOCTL `LxBusClientWaitForLxProcess` (`lxssbusclient.cpp`)
+/// with a 4-byte union — `Input.TimeoutMs` going in, `Output.ExitStatus`
+/// coming back. `WaitForSingleObject` on this handle blocks forever.
+fn wait_wsl1_process(process: &OwnedHandle) -> Result<i32, Error> {
+    // union LXBUS_IPC_LX_PROCESS_WAIT_FOR_TERMINATION_PARAMETERS (4 bytes),
+    // used as both the input and the output buffer.
+    let mut parameters: u32 = INFINITE;
+    let mut returned: u32 = 0;
+    let ok = unsafe {
+        DeviceIoControl(
+            process.raw(),
+            IOCTL_LXBUS_WAIT_FOR_TERMINATION,
+            &parameters as *const u32 as *const c_void,
+            4,
+            &mut parameters as *mut u32 as *mut c_void,
+            4,
+            &mut returned,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(Error::last_win32("DeviceIoControl(LxBusClientWaitForLxProcess)"));
     }
-    let mut raw: u32 = 0;
-    unsafe {
-        GetExitCodeProcess(process.raw(), &mut raw);
-    }
-    let status = raw as i32;
+    let status = parameters as i32;
+    // LXSS_WIFEXITED(status) → LXSS_WEXITSTATUS(status)
     if status & 0x7f == 0 {
-        status >> 8
+        Ok(status >> 8)
     } else {
-        status
+        Ok(status)
     }
 }
 
