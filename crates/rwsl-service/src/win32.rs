@@ -65,7 +65,13 @@ pub const GENERIC_READ: u32 = 0x8000_0000;
 pub const GENERIC_WRITE: u32 = 0x4000_0000;
 pub const FILE_SHARE_READ: u32 = 0x1;
 pub const FILE_SHARE_WRITE: u32 = 0x2;
+pub const FILE_SHARE_DELETE: u32 = 0x4;
+pub const CREATE_ALWAYS: u32 = 2;
 pub const OPEN_EXISTING: u32 = 3;
+pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
+pub const FILE_TYPE_PIPE: u32 = 3;
+pub const ERROR_FILE_NOT_FOUND: u32 = 2;
+pub const ERROR_ALREADY_EXISTS: u32 = 183;
 
 // Console modes
 pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
@@ -229,6 +235,32 @@ extern "system" {
     ) -> HANDLE;
     pub fn GetUserDefaultUILanguage() -> u16;
     pub fn TerminateProcess(hProcess: HANDLE, uExitCode: u32) -> BOOL;
+    pub fn GetFileType(hFile: HANDLE) -> u32;
+    pub fn CreatePipe(
+        hReadPipe: *mut HANDLE,
+        hWritePipe: *mut HANDLE,
+        lpPipeAttributes: *mut c_void,
+        nSize: u32,
+    ) -> BOOL;
+    pub fn DeleteFileW(lpFileName: LPCWSTR) -> BOOL;
+    pub fn CreateDirectoryW(lpPathName: LPCWSTR, lpSecurityAttributes: *mut c_void) -> BOOL;
+    pub fn RemoveDirectoryW(lpPathName: LPCWSTR) -> BOOL;
+    pub fn GetFullPathNameW(
+        lpFileName: LPCWSTR,
+        nBufferLength: u32,
+        lpBuffer: LPWSTR,
+        lpFilePart: *mut *mut u16,
+    ) -> u32;
+    pub fn DeviceIoControl(
+        hDevice: HANDLE,
+        dwIoControlCode: u32,
+        lpInBuffer: *const c_void,
+        nInBufferSize: u32,
+        lpOutBuffer: *mut c_void,
+        nOutBufferSize: u32,
+        lpBytesReturned: *mut u32,
+        lpOverlapped: *mut c_void,
+    ) -> BOOL;
 }
 
 // ---------------------------------------------------------------------------

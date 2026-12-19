@@ -28,7 +28,8 @@ pub mod handle;
 pub mod launch;
 pub mod registry;
 pub mod strings;
+pub mod transfer;
 pub mod win32;
 
-pub use com::{CreateLxProcessRequest, DistroConfig, LxProcessHandles, UserSession};
+pub use com::{CreateLxProcessRequest, DistroConfig, LxProcessHandles, TransferProgress, UserSession};
 pub use launch::{launch, LaunchRequest};
