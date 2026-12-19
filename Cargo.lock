@@ -3,8 +3,8 @@
 version = 3
 
 [[package]]
-name = "rwsl-cli"
-version = "0.1.0"
+name = "rwsl"
+version = "0.1.1"
 dependencies = [
  "rwsl-core",
  "rwsl-service",
@@ -12,11 +12,11 @@ dependencies = [
 
 [[package]]
 name = "rwsl-core"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "rwsl-service"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rwsl-core",
 ]
