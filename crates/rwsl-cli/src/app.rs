@@ -83,7 +83,9 @@ fn connect() -> Result<UserSession, String> {
 
 fn cmd_list(o: &cli::Options) -> Result<i32, String> {
     if o.list_quiet && o.list_verbose {
-        return Err("'--quiet' cannot be combined with '--verbose'".into());
+        // wsl.exe prints its usage and exits with -1 for this combination.
+        print_help();
+        return Ok(-1);
     }
     if o.list_all && o.list_running {
         return Err("'--all' cannot be combined with '--running'".into());
@@ -112,34 +114,39 @@ fn cmd_list(o: &cli::Options) -> Result<i32, String> {
         return Ok(0);
     }
 
-    let zh = ui_language_is_chinese();
-    let state_name = |s: DistroState| -> &'static str {
-        if !zh {
-            return s.label();
-        }
-        match s.label() {
-            "Running" => "正在运行",
-            "Installing" => "安装中",
-            "Uninstalling" => "卸载中",
-            "Converting" => "转换中",
-            "Exporting" => "导出中",
-            "Compacting" => "压缩中",
-            _ => "已停止",
-        }
-    };
-
     if o.list_verbose && distros.is_empty() {
         return Err(tr("There are no installed distributions.", "没有已安装的发行版。").to_string());
     }
 
-    // Column layout mirrors wsl.exe: marker + space + name padded to
-    // max(name length, 4) + 4, then state padded to 16, then version.
-    let max_name = distros.iter().map(|d| d.name.chars().count()).max().unwrap_or(0).max("NAME".len());
-    let width = max_name + 4;
-    println!("  {:<width$}{:<16}VERSION", "NAME", "STATE");
+    if o.list_verbose {
+        // Column layout mirrors wsl.exe: marker + space + name padded to
+        // max(name length, 4) + 4, then state padded to 16, then version.
+        // State labels are always English, even on Chinese systems.
+        let max_name = distros.iter().map(|d| d.name.chars().count()).max().unwrap_or(0).max("NAME".len());
+        let width = max_name + 4;
+        println!("  {:<width$}{:<16}VERSION", "NAME", "STATE");
+        for d in &distros {
+            let marker = if d.is_default() { "*" } else { " " };
+            println!("{} {:<width$}{:<16}{}", marker, d.name, d.state.label(), d.version);
+        }
+        return Ok(0);
+    }
+
+    // Default list (`-l`, `-l --all`, `-l --running`): a title line followed
+    // by one name per line; the default distribution gets a suffix.
+    if distros.is_empty() {
+        return Err(tr("There are no installed distributions.", "没有已安装的发行版。").to_string());
+    }
+    println!(
+        "{}",
+        tr("Windows Subsystem for Linux Distributions:", "适用于 Linux 的 Windows 子系统分发:")
+    );
     for d in &distros {
-        let marker = if d.is_default() { "*" } else { " " };
-        println!("{} {:<width$}{:<16}{}", marker, d.name, state_name(d.state), d.version);
+        if d.is_default() {
+            println!("{} {}", d.name, tr("(Default)", "(默认值)"));
+        } else {
+            println!("{}", d.name);
+        }
     }
     Ok(0)
 }
@@ -307,8 +314,10 @@ fn build_command(o: &cli::Options) -> Result<(Option<String>, Vec<String>, bool)
     };
 
     if o.command.is_empty() {
-        // Interactive session in the user's default shell.
-        return Ok((None, Vec::new(), shell_login));
+        // Interactive session in the user's default shell. Like wsl.exe, the
+        // default interactive shell is a login shell; an explicit
+        // `--shell-type standard|noprofile` keeps it non-login.
+        return Ok((None, Vec::new(), shell_login || shell_type == "none"));
     }
 
     if use_shell {
