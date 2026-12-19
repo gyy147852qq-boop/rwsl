@@ -1,10 +1,12 @@
 //! Command implementations for `rwsl` (Windows only).
 
+use std::process::Command;
+
 use rwsl_core::distro::DistroState;
 use rwsl_core::wslpath::{translate, PathContext, PathMode};
 use rwsl_service::registry;
 use rwsl_service::strings::{current_directory, ui_language_is_chinese};
-use rwsl_service::{launch, LaunchRequest, UserSession};
+use rwsl_service::{launch, transfer, LaunchRequest, UserSession};
 
 use crate::cli;
 
@@ -69,6 +71,18 @@ fn dispatch(o: &cli::Options) -> Result<i32, String> {
     }
     if let Some(name) = &o.unregister {
         return cmd_unregister(name);
+    }
+    if let Some(export) = &o.export {
+        return cmd_export(export);
+    }
+    if let Some(import) = &o.import {
+        return cmd_import(import);
+    }
+    if let Some(set_version) = &o.set_version {
+        return cmd_set_version(set_version);
+    }
+    if let Some(manage) = &o.manage {
+        return cmd_manage(manage);
     }
     cmd_run(o)
 }
@@ -248,6 +262,96 @@ fn cmd_unregister(name: &str) -> Result<i32, String> {
 }
 
 // ---------------------------------------------------------------------------
+// --export / --import / --set-version / --manage
+// ---------------------------------------------------------------------------
+
+fn cmd_export(o: &cli::ExportOptions) -> Result<i32, String> {
+    let session = connect()?;
+    transfer::export(&session, &o.distro, &o.file, o.flags).map_err(|e| e.to_string())?;
+    if o.file != "-" {
+        println!("{}", tr("Operation succeeded.", "操作成功完成。"));
+    }
+    Ok(0)
+}
+
+fn cmd_import(o: &cli::ImportOptions) -> Result<i32, String> {
+    let session = connect()?;
+    transfer::import(&session, &o.distro, &o.location, &o.file, o.version, o.flags)
+        .map_err(|e| e.to_string())?;
+    println!("{}", tr("Operation succeeded.", "操作成功完成。"));
+    Ok(0)
+}
+
+fn cmd_set_version(o: &cli::SetVersionOptions) -> Result<i32, String> {
+    let session = connect()?;
+    if o.version == 2 {
+        println!(
+            "{}",
+            tr(
+                "Converting to WSL 2. This may take a few minutes; the distribution will be unavailable until it completes.",
+                "正在转换为 WSL 2。此操作可能需要几分钟，完成后发行版才可再次使用。"
+            )
+        );
+    }
+    transfer::set_version(&session, &o.distro, o.version).map_err(|e| e.to_string())?;
+    println!("{}", tr("Operation succeeded.", "操作成功完成。"));
+    Ok(0)
+}
+
+fn cmd_manage(o: &cli::ManageOptions) -> Result<i32, String> {
+    let session = connect()?;
+    match &o.action {
+        cli::ManageAction::SetSparse { sparse, allow_unsafe } => {
+            transfer::set_sparse(&session, &o.distro, *sparse, *allow_unsafe).map_err(|e| e.to_string())?;
+        }
+        cli::ManageAction::Move(path) => {
+            transfer::move_distro(&session, &o.distro, path).map_err(|e| e.to_string())?;
+        }
+        cli::ManageAction::SetDefaultUser(user) => {
+            set_default_user(&session, &o.distro, user)?;
+        }
+        cli::ManageAction::Resize(size) => {
+            transfer::resize(&session, &o.distro, *size).map_err(|e| e.to_string())?;
+        }
+        cli::ManageAction::Compact => {
+            transfer::compact(&session, &o.distro).map_err(|e| e.to_string())?;
+        }
+    }
+    println!("{}", tr("Operation succeeded.", "操作成功完成。"));
+    Ok(0)
+}
+
+/// `--manage <Distro> --set-default-user <user>`: resolves the user's uid by
+/// running `/usr/bin/id -u -- <user>` as root inside the distribution (our own
+/// executable with captured stdout), then stores that uid as the default.
+fn set_default_user(session: &UserSession, distro: &str, user: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| format!("cannot locate rwsl.exe: {e}"))?;
+    let output = Command::new(exe)
+        .args(["-d", distro, "-u", "root", "-e", "/usr/bin/id", "-u", "--", user])
+        .output()
+        .map_err(|e| format!("failed to run id inside '{distro}': {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.trim();
+        return Err(if detail.is_empty() {
+            format!("failed to resolve user '{user}' inside '{distro}' (exit status {})", output.status)
+        } else {
+            detail.to_string()
+        });
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let uid: u32 = stdout
+        .trim()
+        .parse()
+        .map_err(|_| format!("unexpected output from id: '{}'", stdout.trim()))?;
+    let guid = session.get_distribution_id(distro).map_err(|e| e.to_string())?;
+    // `LXSS_DISTRO_FLAGS_UNCHANGED`: keep the distribution's other flags.
+    session
+        .configure_distribution(Some(&guid), uid, 0xFFFF_FFFE)
+        .map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
 // Running a command (the default verb)
 // ---------------------------------------------------------------------------
 
@@ -354,6 +458,17 @@ fn print_help() {
       --version               显示版本信息
       --set-default-version <1|2>  设置新发行版使用的默认 WSL 版本
       --unregister <名称>     注销（删除）发行版
+      --export <名称> <文件名>     导出发行版（文件名用 - 表示写到标准输出）
+          [--format tar|tar.gz|tar.xz|vhd] [--vhd]
+      --import <名称> <安装目录> <文件名>  导入为新发行版（文件名用 - 表示从标准输入读取）
+          [--version <1|2>] [--vhd]
+      --set-version <名称> <1|2>  在 WSL 1 与 WSL 2 之间转换发行版
+      --manage <名称> [操作]      管理发行版:
+          --set-sparse <true|false> [--allow-unsafe]  设置稀疏 VHD
+          --move <目录>           移动发行版到新目录
+          --set-default-user <用户>  设置默认登录用户
+          --resize <大小>         调整虚拟磁盘大小（如 40GB）
+          --compact               压缩虚拟磁盘
   -h, --help                  显示此帮助
 
 示例:
@@ -386,6 +501,17 @@ Options:
       --version               show version information
       --set-default-version <1|2>  default WSL version for new distributions
       --unregister <name>     unregister (delete) the distribution
+      --export <name> <file>  export a distribution (file '-' = stdout)
+          [--format tar|tar.gz|tar.xz|vhd] [--vhd]
+      --import <name> <location> <file>  import a new distribution ('-' = stdin)
+          [--version <1|2>] [--vhd]
+      --set-version <name> <1|2>  convert a distribution between WSL 1 and WSL 2
+      --manage <name> <action>    manage a distribution:
+          --set-sparse <true|false> [--allow-unsafe]  set sparse VHD mode
+          --move <dir>            move the distribution to a new directory
+          --set-default-user <user>  set the default login user
+          --resize <size>         resize the virtual disk (e.g. 40GB)
+          --compact               compact the virtual disk
   -h, --help                  show this help
 
 Examples:
