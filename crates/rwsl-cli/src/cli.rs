@@ -16,11 +16,69 @@
 //!   --version                   show version information
 //!   --set-default-version <n>   default WSL version for new distributions
 //!   --unregister <name>         unregister (delete) a distribution
+//!   --export <distro> <file> [--vhd|--format tar|tar.gz|tar.xz|vhd]
+//!   --import <distro> <location> <file> [--version <1|2>] [--vhd]
+//!   --set-version <distro> <1|2>
+//!   --manage <distro> --set-sparse <true|false> [--allow-unsafe]
+//!                     | --move <dir> | --set-default-user <user>
+//!                     | --resize <size> | --compact
 //!   --                          stop option parsing; the rest is the command
 //!   -h, --help                  this help
 //! ```
 
 use std::fmt;
+
+/// `LXSS_EXPORT_DISTRO_FLAGS_*` (keep in sync with `rwsl-service::transfer`).
+pub const EXPORT_FLAG_VHD: u32 = 0x1;
+pub const EXPORT_FLAG_GZIP: u32 = 0x2;
+pub const EXPORT_FLAG_XZIP: u32 = 0x4;
+
+/// `LXSS_IMPORT_DISTRO_FLAGS_*` (keep in sync with `rwsl-service::transfer`).
+pub const IMPORT_FLAG_VHD: u32 = 0x1;
+pub const IMPORT_FLAG_NO_OOBE: u32 = 0x4;
+
+/// Parsed `rwsl --export <Distro> <FileName> [options]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportOptions {
+    pub distro: String,
+    pub file: String,
+    pub flags: u32,
+}
+
+/// Parsed `rwsl --import <Distro> <InstallLocation> <FileName> [options]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportOptions {
+    pub distro: String,
+    pub location: String,
+    pub file: String,
+    /// 0 → the service's default version.
+    pub version: u32,
+    pub flags: u32,
+}
+
+/// Parsed `rwsl --set-version <Distro> <Version>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetVersionOptions {
+    pub distro: String,
+    pub version: u32,
+}
+
+/// The single action of a `--manage` invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ManageAction {
+    SetSparse { sparse: bool, allow_unsafe: bool },
+    Move(String),
+    SetDefaultUser(String),
+    Resize(u64),
+    Compact,
+}
+
+/// Parsed `rwsl --manage <Distro> <action>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManageOptions {
+    pub distro: String,
+    pub action: ManageAction,
+}
 
 /// Parsed command line.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -44,6 +102,10 @@ pub struct Options {
     pub help: bool,
     pub set_default_version: Option<String>,
     pub unregister: Option<String>,
+    pub export: Option<ExportOptions>,
+    pub import: Option<ImportOptions>,
+    pub set_version: Option<SetVersionOptions>,
+    pub manage: Option<ManageOptions>,
     /// A `wsl.exe` verb that this rewrite does not implement yet.
     pub unsupported: Option<String>,
 }
@@ -59,23 +121,18 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// `wsl.exe` verbs that are recognised but not implemented in `rwsl` 0.1.
+/// `wsl.exe` verbs that are recognised but not implemented in `rwsl` yet.
 const UNSUPPORTED_VERBS: &[&str] = &[
-    "--import",
-    "--export",
     "--install",
     "--update",
     "--mount",
     "--unmount",
-    "--manage",
     "--debug-shell",
-    "--set-version",
     "--web-download",
     "--no-distribution",
     "--no-launch",
     "--enable-wsl1",
     "--fixed-vhd",
-    "--vhd",
 ];
 
 /// Parses command-line arguments (without the program name).
@@ -147,6 +204,22 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
             }
             "--set-default-version" => o.set_default_version = Some(take_value(args, &mut i, tok)?),
             "--unregister" => o.unregister = Some(take_value(args, &mut i, tok)?),
+            "--export" => {
+                o.export = Some(parse_export(&args[i + 1..])?);
+                return Ok(o);
+            }
+            "--import" => {
+                o.import = Some(parse_import(&args[i + 1..])?);
+                return Ok(o);
+            }
+            "--set-version" => {
+                o.set_version = Some(parse_set_version(&args[i + 1..])?);
+                return Ok(o);
+            }
+            "--manage" => {
+                o.manage = Some(parse_manage(&args[i + 1..])?);
+                return Ok(o);
+            }
             other if UNSUPPORTED_VERBS.contains(&other) => {
                 o.unsupported = Some(other.to_string());
                 i += 1;
@@ -187,6 +260,219 @@ fn take_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, Pars
     let value = args[*i + 1].clone();
     *i += 2;
     Ok(value)
+}
+
+/// True for anything that looks like an option rather than a positional
+/// argument (`-` alone is a positional: stdin/stdout).
+fn is_option(tok: &str) -> bool {
+    tok.starts_with('-') && tok != "-"
+}
+
+fn parse_wsl_version(value: &str) -> Result<u32, ParseError> {
+    match value {
+        "1" => Ok(1),
+        "2" => Ok(2),
+        other => Err(ParseError(format!(
+            "Invalid WSL version '{other}' (expected 1 or 2)"
+        ))),
+    }
+}
+
+fn parse_bool(value: &str) -> Result<bool, ParseError> {
+    match value.to_ascii_lowercase().as_str() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(ParseError(format!(
+            "Invalid boolean value '{other}' (expected true or false)"
+        ))),
+    }
+}
+
+fn parse_export_format(value: &str, flags: &mut u32, tar_format_set: &mut bool) -> Result<(), ParseError> {
+    match value.to_ascii_lowercase().as_str() {
+        "tar" => *tar_format_set = true,
+        "tar.gz" => *flags |= EXPORT_FLAG_GZIP,
+        "tar.xz" => *flags |= EXPORT_FLAG_XZIP,
+        "vhd" => *flags |= EXPORT_FLAG_VHD,
+        other => {
+            return Err(ParseError(format!(
+                "Invalid --format value '{other}' (expected tar, tar.gz, tar.xz or vhd)"
+            )))
+        }
+    }
+    Ok(())
+}
+
+/// `--export <Distro> <FileName> [--vhd] [--format tar|tar.gz|tar.xz|vhd]`
+fn parse_export(args: &[String]) -> Result<ExportOptions, ParseError> {
+    let mut positionals: Vec<String> = Vec::new();
+    let mut flags = 0u32;
+    let mut tar_format_set = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        let tok = args[i].as_str();
+        if tok == "--vhd" {
+            flags |= EXPORT_FLAG_VHD;
+            i += 1;
+        } else if tok == "--format" {
+            let value = take_value(args, &mut i, tok)?;
+            parse_export_format(&value, &mut flags, &mut tar_format_set)?;
+        } else if let Some(value) = tok.strip_prefix("--format=") {
+            parse_export_format(value, &mut flags, &mut tar_format_set)?;
+            i += 1;
+        } else if is_option(tok) {
+            return Err(ParseError(format!("Invalid command line option: {tok}")));
+        } else {
+            positionals.push(tok.to_string());
+            i += 1;
+        }
+    }
+    if positionals.len() != 2 {
+        return Err(ParseError(
+            "--export expects <DistributionName> <FileName>".into(),
+        ));
+    }
+    let format_count = (flags & (EXPORT_FLAG_VHD | EXPORT_FLAG_GZIP | EXPORT_FLAG_XZIP)).count_ones()
+        + u32::from(tar_format_set);
+    if format_count > 1 {
+        return Err(ParseError(
+            "only one export format may be given (--vhd, --format tar, tar.gz or tar.xz)".into(),
+        ));
+    }
+    let file = positionals.remove(1);
+    let distro = positionals.remove(0);
+    Ok(ExportOptions { distro, file, flags })
+}
+
+/// `--import <Distro> <InstallLocation> <FileName> [--version <1|2>] [--vhd]`
+fn parse_import(args: &[String]) -> Result<ImportOptions, ParseError> {
+    let mut positionals: Vec<String> = Vec::new();
+    // Like wsl.exe, imports skip the first-run OOBE prompt by default.
+    let mut flags = IMPORT_FLAG_NO_OOBE;
+    let mut version = 0u32;
+    let mut i = 0usize;
+    while i < args.len() {
+        let tok = args[i].as_str();
+        if tok == "--vhd" {
+            flags |= IMPORT_FLAG_VHD;
+            i += 1;
+        } else if tok == "--version" {
+            let value = take_value(args, &mut i, tok)?;
+            version = parse_wsl_version(&value)?;
+        } else if let Some(value) = tok.strip_prefix("--version=") {
+            version = parse_wsl_version(value)?;
+            i += 1;
+        } else if is_option(tok) {
+            return Err(ParseError(format!("Invalid command line option: {tok}")));
+        } else {
+            positionals.push(tok.to_string());
+            i += 1;
+        }
+    }
+    if positionals.len() != 3 {
+        return Err(ParseError(
+            "--import expects <DistributionName> <InstallLocation> <FileName>".into(),
+        ));
+    }
+    let file = positionals.remove(2);
+    let location = positionals.remove(1);
+    let distro = positionals.remove(0);
+    Ok(ImportOptions { distro, location, file, version, flags })
+}
+
+/// `--set-version <Distro> <Version>`
+fn parse_set_version(args: &[String]) -> Result<SetVersionOptions, ParseError> {
+    if args.len() != 2 || is_option(&args[0]) || is_option(&args[1]) {
+        return Err(ParseError("--set-version expects <DistributionName> <1|2>".into()));
+    }
+    Ok(SetVersionOptions {
+        distro: args[0].clone(),
+        version: parse_wsl_version(&args[1])?,
+    })
+}
+
+/// `--manage <Distro> --set-sparse <true|false> [--allow-unsafe] | --move <dir>
+/// | --set-default-user <user> | --resize <size> | --compact`
+fn parse_manage(args: &[String]) -> Result<ManageOptions, ParseError> {
+    let mut distro: Option<String> = None;
+    let mut sparse: Option<bool> = None;
+    let mut allow_unsafe = false;
+    let mut mv: Option<String> = None;
+    let mut default_user: Option<String> = None;
+    let mut resize: Option<u64> = None;
+    let mut compact = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        let tok = args[i].as_str();
+        if tok == "--set-sparse" {
+            let value = take_value(args, &mut i, tok)?;
+            sparse = Some(parse_bool(&value)?);
+        } else if let Some(value) = tok.strip_prefix("--set-sparse=") {
+            sparse = Some(parse_bool(value)?);
+            i += 1;
+        } else if tok == "--allow-unsafe" {
+            allow_unsafe = true;
+            i += 1;
+        } else if tok == "--move" {
+            mv = Some(take_value(args, &mut i, tok)?);
+        } else if let Some(value) = tok.strip_prefix("--move=") {
+            mv = Some(value.to_string());
+            i += 1;
+        } else if tok == "--set-default-user" {
+            default_user = Some(take_value(args, &mut i, tok)?);
+        } else if let Some(value) = tok.strip_prefix("--set-default-user=") {
+            default_user = Some(value.to_string());
+            i += 1;
+        } else if tok == "--resize" {
+            let value = take_value(args, &mut i, tok)?;
+            resize = Some(parse_resize_size(&value)?);
+        } else if let Some(value) = tok.strip_prefix("--resize=") {
+            resize = Some(parse_resize_size(value)?);
+            i += 1;
+        } else if tok == "--compact" {
+            compact = true;
+            i += 1;
+        } else if is_option(tok) {
+            return Err(ParseError(format!("Invalid command line option: {tok}")));
+        } else if distro.is_none() {
+            distro = Some(tok.to_string());
+            i += 1;
+        } else {
+            return Err(ParseError(format!("Unexpected argument for --manage: {tok}")));
+        }
+    }
+    let Some(distro) = distro else {
+        return Err(ParseError("--manage expects <DistributionName> [options]".into()));
+    };
+    let actions = usize::from(sparse.is_some())
+        + usize::from(mv.is_some())
+        + usize::from(default_user.is_some())
+        + usize::from(resize.is_some())
+        + usize::from(compact);
+    if actions != 1 {
+        return Err(ParseError(
+            "--manage needs exactly one of --set-sparse, --move, --set-default-user, --resize, --compact".into(),
+        ));
+    }
+    let action = if let Some(sparse) = sparse {
+        ManageAction::SetSparse { sparse, allow_unsafe }
+    } else if let Some(path) = mv {
+        ManageAction::Move(path)
+    } else if let Some(user) = default_user {
+        ManageAction::SetDefaultUser(user)
+    } else if let Some(size) = resize {
+        ManageAction::Resize(size)
+    } else {
+        ManageAction::Compact
+    };
+    Ok(ManageOptions { distro, action })
+}
+
+fn parse_resize_size(value: &str) -> Result<u64, ParseError> {
+    match rwsl_core::size::parse_size(value) {
+        Some(size) if size > 0 => Ok(size),
+        _ => Err(ParseError(format!("Invalid size '{value}' (expected e.g. 20GB)"))),
+    }
 }
 
 #[cfg(test)]
@@ -263,8 +549,97 @@ mod tests {
 
     #[test]
     fn unsupported_verbs_are_recognised() {
-        assert_eq!(p(&["--export", "Ubuntu", "x.tar"]).unsupported.as_deref(), Some("--export"));
         assert_eq!(p(&["--install"]).unsupported.as_deref(), Some("--install"));
+        assert_eq!(p(&["--mount", "x"]).unsupported.as_deref(), Some("--mount"));
+    }
+
+    #[test]
+    fn export_parses_distro_file_and_format() {
+        let o = p(&["--export", "Ubuntu", "D:\\u.tar"]).export.unwrap();
+        assert_eq!(o.distro, "Ubuntu");
+        assert_eq!(o.file, "D:\\u.tar");
+        assert_eq!(o.flags, 0);
+
+        let o = p(&["--export", "Ubuntu", "-", "--format", "tar.gz"]).export.unwrap();
+        assert_eq!(o.file, "-");
+        assert_eq!(o.flags, EXPORT_FLAG_GZIP);
+
+        let o = p(&["--export", "Ubuntu", "u.tar", "--vhd"]).export.unwrap();
+        assert_eq!(o.flags, EXPORT_FLAG_VHD);
+
+        let o = p(&["--export", "--format=tar.xz", "Ubuntu", "u.tar.xz"]).export.unwrap();
+        assert_eq!(o.flags, EXPORT_FLAG_XZIP);
+        assert_eq!(p(&["--export", "Ubuntu", "u.tar", "--format", "tar"]).export.unwrap().flags, 0);
+    }
+
+    #[test]
+    fn export_rejects_conflicting_formats_and_bad_args() {
+        assert!(parse(&["--export".into(), "Ubuntu".into(), "u.tar".into(), "--vhd".into(), "--format".into(), "tar.gz".into()]).is_err());
+        assert!(parse(&["--export".into(), "Ubuntu".into()]).is_err());
+        assert!(parse(&["--export".into(), "Ubuntu".into(), "u.tar".into(), "--format".into(), "zip".into()]).is_err());
+        assert!(parse(&["--export".into(), "Ubuntu".into(), "u.tar".into(), "--frobnicate".into()]).is_err());
+    }
+
+    #[test]
+    fn import_parses_and_defaults_to_no_oobe() {
+        let o = p(&["--import", "Test", "D:\\WSL\\Test", "D:\\t.tar"]).import.unwrap();
+        assert_eq!(o.distro, "Test");
+        assert_eq!(o.location, "D:\\WSL\\Test");
+        assert_eq!(o.file, "D:\\t.tar");
+        assert_eq!(o.version, 0);
+        assert_eq!(o.flags, IMPORT_FLAG_NO_OOBE);
+
+        let o = p(&["--import", "Test", "D:\\WSL\\Test", "-", "--version", "2", "--vhd"]).import.unwrap();
+        assert_eq!(o.file, "-");
+        assert_eq!(o.version, 2);
+        assert_eq!(o.flags, IMPORT_FLAG_NO_OOBE | IMPORT_FLAG_VHD);
+
+        assert!(parse(&["--import".into(), "Test".into(), "D:\\x".into()]).is_err());
+        assert!(parse(&["--import".into(), "Test".into(), "D:\\x".into(), "a.tar".into(), "--version".into(), "3".into()]).is_err());
+    }
+
+    #[test]
+    fn set_version_parses_two_positionals() {
+        let o = p(&["--set-version", "Ubuntu", "2"]).set_version.unwrap();
+        assert_eq!(o.distro, "Ubuntu");
+        assert_eq!(o.version, 2);
+        assert!(parse(&["--set-version".into(), "Ubuntu".into(), "3".into()]).is_err());
+        assert!(parse(&["--set-version".into(), "Ubuntu".into()]).is_err());
+    }
+
+    #[test]
+    fn manage_parses_each_action() {
+        let o = p(&["--manage", "Ubuntu", "--set-sparse", "true"]).manage.unwrap();
+        assert_eq!(o.distro, "Ubuntu");
+        assert_eq!(o.action, ManageAction::SetSparse { sparse: true, allow_unsafe: false });
+
+        let o = p(&["--manage", "Ubuntu", "--set-sparse=false", "--allow-unsafe"]).manage.unwrap();
+        assert_eq!(o.action, ManageAction::SetSparse { sparse: false, allow_unsafe: true });
+
+        assert_eq!(
+            p(&["--manage", "Ubuntu", "--move", "D:\\WSL\\New"]).manage.unwrap().action,
+            ManageAction::Move("D:\\WSL\\New".into())
+        );
+        assert_eq!(
+            p(&["--manage", "Ubuntu", "--set-default-user", "bob"]).manage.unwrap().action,
+            ManageAction::SetDefaultUser("bob".into())
+        );
+        assert_eq!(
+            p(&["--manage", "Ubuntu", "--resize", "40GB"]).manage.unwrap().action,
+            ManageAction::Resize(40 << 30)
+        );
+        assert_eq!(
+            p(&["--manage", "Ubuntu", "--compact"]).manage.unwrap().action,
+            ManageAction::Compact
+        );
+    }
+
+    #[test]
+    fn manage_rejects_bad_combinations() {
+        assert!(parse(&["--manage".into(), "Ubuntu".into()]).is_err());
+        assert!(parse(&["--manage".into(), "Ubuntu".into(), "--compact".into(), "--resize".into(), "10GB".into()]).is_err());
+        assert!(parse(&["--manage".into(), "Ubuntu".into(), "--set-sparse".into(), "maybe".into()]).is_err());
+        assert!(parse(&["--manage".into(), "--compact".into()]).is_err());
     }
 
     #[test]
