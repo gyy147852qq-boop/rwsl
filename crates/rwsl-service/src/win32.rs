@@ -1,0 +1,309 @@
+//! Minimal hand-written Win32 / COM FFI bindings.
+//!
+//! `rwsl` intentionally has **zero crate dependencies** — it only links against
+//! the Windows system DLLs (`ole32`, `kernel32`, `advapi32`, `version`), so the
+//! whole workspace builds offline with nothing but the Rust toolchain.
+
+#![allow(non_snake_case, clippy::upper_case_acronyms)]
+
+use core::ffi::c_void;
+
+use rwsl_core::guid::Guid;
+
+pub type HRESULT = i32;
+pub type HANDLE = *mut c_void;
+pub type HKEY = *mut c_void;
+pub type BOOL = i32;
+pub type DWORD = u32;
+pub type ULONG = u32;
+pub type LPCWSTR = *const u16;
+pub type LPWSTR = *mut u16;
+
+pub const S_OK: HRESULT = 0;
+
+/// `HRESULT_FROM_WIN32`
+pub fn hresult_from_win32(e: u32) -> HRESULT {
+    if e == 0 {
+        0
+    } else {
+        ((e & 0xFFFF) | 0x8007_0000) as i32
+    }
+}
+
+pub fn succeeded(hr: HRESULT) -> bool {
+    hr >= 0
+}
+
+pub fn failed(hr: HRESULT) -> bool {
+    hr < 0
+}
+
+// ---------------------------------------------------------------------------
+// constants
+// ---------------------------------------------------------------------------
+
+pub const COINIT_MULTITHREADED: u32 = 0x0;
+pub const CLSCTX_LOCAL_SERVER: u32 = 0x4;
+/// `RPC_C_IMP_LEVEL_IMPERSONATE`
+pub const RPC_C_IMP_LEVEL_IMPERSONATE: u32 = 3;
+/// `EOAC_STATIC_CLOAKING` / `EOAC_DYNAMIC_CLOAKING`
+pub const EOAC_STATIC_CLOAKING: u32 = 0x20;
+pub const EOAC_DYNAMIC_CLOAKING: u32 = 0x40;
+
+pub const REGDB_E_CLASSNOTREG: HRESULT = 0x8004_0154u32 as HRESULT;
+pub const CO_E_SERVER_EXEC_FAILURE: HRESULT = 0x8008_0005u32 as HRESULT;
+
+pub const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+pub const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+pub const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+
+pub const INVALID_HANDLE_VALUE: HANDLE = -1isize as HANDLE;
+
+pub const CP_UTF8: u32 = 65001;
+
+pub const GENERIC_READ: u32 = 0x8000_0000;
+pub const GENERIC_WRITE: u32 = 0x4000_0000;
+pub const FILE_SHARE_READ: u32 = 0x1;
+pub const FILE_SHARE_WRITE: u32 = 0x2;
+pub const OPEN_EXISTING: u32 = 3;
+
+// Console modes
+pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+pub const ENABLE_LINE_INPUT: u32 = 0x0002;
+pub const ENABLE_ECHO_INPUT: u32 = 0x0004;
+pub const ENABLE_WINDOW_INPUT: u32 = 0x0008;
+pub const ENABLE_PROCESSED_OUTPUT: u32 = 0x0001;
+pub const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+pub const DISABLE_NEWLINE_AUTO_RETURN: u32 = 0x0008;
+pub const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+pub const ENABLE_INSERT_MODE: u32 = 0x0020;
+
+pub const WAIT_OBJECT_0: u32 = 0;
+pub const WAIT_TIMEOUT: u32 = 0x102;
+pub const INFINITE: u32 = 0xFFFF_FFFF;
+
+// Registry
+pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
+pub const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002usize as HKEY;
+pub const KEY_READ: u32 = 0x20019;
+pub const KEY_SET_VALUE: u32 = 0x0002;
+pub const KEY_WOW64_64KEY: u32 = 0x0100;
+pub const REG_SZ: u32 = 1;
+pub const REG_BINARY: u32 = 3;
+pub const REG_DWORD: u32 = 4;
+pub const REG_MULTI_SZ: u32 = 7;
+pub const ERROR_SUCCESS: i32 = 0;
+pub const ERROR_MORE_DATA: i32 = 234;
+pub const ERROR_NO_MORE_ITEMS: i32 = 259;
+
+// ---------------------------------------------------------------------------
+// structures
+// ---------------------------------------------------------------------------
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct COORD {
+    pub X: i16,
+    pub Y: i16,
+}
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct SMALL_RECT {
+    pub Left: i16,
+    pub Top: i16,
+    pub Right: i16,
+    pub Bottom: i16,
+}
+
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CONSOLE_SCREEN_BUFFER_INFO {
+    pub dwSize: COORD,
+    pub dwCursorPosition: COORD,
+    pub wAttributes: u16,
+    pub srWindow: SMALL_RECT,
+    pub dwMaximumWindowSize: COORD,
+}
+
+// ---------------------------------------------------------------------------
+// ole32 — COM
+// ---------------------------------------------------------------------------
+
+#[link(name = "ole32")]
+extern "system" {
+    pub fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> HRESULT;
+    pub fn CoUninitialize();
+    pub fn CoCreateInstance(
+        rclsid: *const Guid,
+        pUnkOuter: *mut c_void,
+        dwClsContext: u32,
+        riid: *const Guid,
+        ppv: *mut *mut c_void,
+    ) -> HRESULT;
+    pub fn CoInitializeSecurity(
+        pSecDesc: *mut c_void,
+        cAuthSvc: i32,
+        asAuthSvc: *mut c_void,
+        pReserved1: *mut c_void,
+        dwAuthnLevel: u32,
+        dwImpLevel: u32,
+        pAuthList: *mut c_void,
+        dwCapabilities: u32,
+        pReserved3: *mut c_void,
+    ) -> HRESULT;
+    pub fn CoTaskMemFree(pv: *mut c_void);
+}
+
+// ---------------------------------------------------------------------------
+// kernel32
+// ---------------------------------------------------------------------------
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn GetStdHandle(nStdHandle: u32) -> HANDLE;
+    pub fn ReadFile(
+        hFile: HANDLE,
+        lpBuffer: *mut c_void,
+        nNumberOfBytesToRead: DWORD,
+        lpNumberOfBytesRead: *mut DWORD,
+        lpOverlapped: *mut c_void,
+    ) -> BOOL;
+    pub fn WriteFile(
+        hFile: HANDLE,
+        lpBuffer: *const c_void,
+        nNumberOfBytesToWrite: DWORD,
+        lpNumberOfBytesWritten: *mut DWORD,
+        lpOverlapped: *mut c_void,
+    ) -> BOOL;
+    pub fn GetConsoleMode(hConsoleHandle: HANDLE, lpMode: *mut DWORD) -> BOOL;
+    pub fn SetConsoleMode(hConsoleHandle: HANDLE, dwMode: DWORD) -> BOOL;
+    pub fn GetConsoleScreenBufferInfo(hConsoleOutput: HANDLE, lpConsoleScreenBufferInfo: *mut CONSOLE_SCREEN_BUFFER_INFO) -> BOOL;
+    pub fn GetConsoleCP() -> u32;
+    pub fn GetConsoleOutputCP() -> u32;
+    pub fn SetConsoleCP(wCodePageID: u32) -> BOOL;
+    pub fn SetConsoleOutputCP(wCodePageID: u32) -> BOOL;
+    pub fn GetLastError() -> u32;
+    pub fn CloseHandle(hObject: HANDLE) -> BOOL;
+    pub fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) -> DWORD;
+    pub fn CreateEventW(
+        lpEventAttributes: *mut c_void,
+        bManualReset: BOOL,
+        bInitialState: BOOL,
+        lpName: LPCWSTR,
+    ) -> HANDLE;
+    pub fn SetEvent(hEvent: HANDLE) -> BOOL;
+    pub fn GetCurrentProcess() -> HANDLE;
+    pub fn GetCurrentProcessId() -> DWORD;
+    pub fn GetExitCodeProcess(hProcess: HANDLE, lpExitCode: *mut DWORD) -> BOOL;
+    pub fn GetCurrentDirectoryW(nBufferLength: DWORD, lpBuffer: LPWSTR) -> DWORD;
+    pub fn GetEnvironmentStringsW() -> *mut u16;
+    pub fn FreeEnvironmentStringsW(penv: *mut u16) -> BOOL;
+    pub fn ExpandEnvironmentStringsW(lpSrc: LPCWSTR, lpDst: LPWSTR, nSize: DWORD) -> DWORD;
+    pub fn MultiByteToWideChar(
+        CodePage: u32,
+        dwFlags: u32,
+        lpMultiByteStr: *const i8,
+        cbMultiByte: i32,
+        lpWideCharStr: *mut u16,
+        cchWideChar: i32,
+    ) -> i32;
+    pub fn WideCharToMultiByte(
+        CodePage: u32,
+        dwFlags: u32,
+        lpWideCharStr: *const u16,
+        cchWideChar: i32,
+        lpMultiByteStr: *mut i8,
+        cbMultiByte: i32,
+        lpDefaultChar: *const i8,
+        lpUsedDefaultChar: *mut BOOL,
+    ) -> i32;
+    pub fn CreateFileW(
+        lpFileName: LPCWSTR,
+        dwDesiredAccess: u32,
+        dwShareMode: u32,
+        lpSecurityAttributes: *mut c_void,
+        dwCreationDisposition: u32,
+        dwFlagsAndAttributes: u32,
+        hTemplateFile: HANDLE,
+    ) -> HANDLE;
+    pub fn GetUserDefaultUILanguage() -> u16;
+    pub fn TerminateProcess(hProcess: HANDLE, uExitCode: u32) -> BOOL;
+}
+
+// ---------------------------------------------------------------------------
+// advapi32 — registry
+// ---------------------------------------------------------------------------
+
+#[link(name = "advapi32")]
+extern "system" {
+    pub fn RegOpenKeyExW(
+        hKey: HKEY,
+        lpSubKey: LPCWSTR,
+        ulOptions: u32,
+        samDesired: u32,
+        phkResult: *mut HKEY,
+    ) -> i32;
+    pub fn RegEnumKeyExW(
+        hKey: HKEY,
+        dwIndex: u32,
+        lpName: LPWSTR,
+        lpcchName: *mut u32,
+        lpReserved: *mut u32,
+        lpClass: LPWSTR,
+        lpcchClass: *mut u32,
+        lpftLastWriteTime: *mut c_void,
+    ) -> i32;
+    pub fn RegQueryValueExW(
+        hKey: HKEY,
+        lpValueName: LPCWSTR,
+        lpReserved: *mut u32,
+        lpType: *mut u32,
+        lpData: *mut u8,
+        lpcbData: *mut u32,
+    ) -> i32;
+    pub fn RegSetValueExW(
+        hKey: HKEY,
+        lpValueName: LPCWSTR,
+        Reserved: u32,
+        dwType: u32,
+        lpData: *const u8,
+        cbData: u32,
+    ) -> i32;
+    pub fn RegCloseKey(hKey: HKEY) -> i32;
+}
+
+// ---------------------------------------------------------------------------
+// version — reading the file version of WSL's kernel image
+// ---------------------------------------------------------------------------
+
+#[link(name = "version")]
+extern "system" {
+    pub fn GetFileVersionInfoSizeW(lptstrFilename: LPCWSTR, lpdwHandle: *mut u32) -> u32;
+    pub fn GetFileVersionInfoW(lptstrFilename: LPCWSTR, dwHandle: u32, dwLen: u32, lpData: *mut c_void) -> BOOL;
+    pub fn VerQueryValueW(
+        pBlock: *const c_void,
+        lpSubBlock: LPCWSTR,
+        lplpBuffer: *mut *mut c_void,
+        puLen: *mut u32,
+    ) -> BOOL;
+}
+
+/// `VS_FIXEDFILEINFO` from `verrsrc.h`.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct VS_FIXEDFILEINFO {
+    pub dwSignature: u32,
+    pub dwStrucVersion: u32,
+    pub dwFileVersionMS: u32,
+    pub dwFileVersionLS: u32,
+    pub dwProductVersionMS: u32,
+    pub dwProductVersionLS: u32,
+    pub dwFileFlagsMask: u32,
+    pub dwFileFlags: u32,
+    pub dwFileOS: u32,
+    pub dwFileType: u32,
+    pub dwFileSubtype: u32,
+    pub dwFileDateMS: u32,
+    pub dwFileDateLS: u32,
+}

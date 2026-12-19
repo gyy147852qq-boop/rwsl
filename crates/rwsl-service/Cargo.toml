@@ -1,0 +1,12 @@
+[package]
+name = "rwsl-service"
+description = "Native Rust client for the WSL service (ILxssUserSession COM interface) plus process/stdio relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rwsl-core = { path = "../rwsl-core" }
