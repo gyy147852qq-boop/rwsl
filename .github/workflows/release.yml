@@ -1,0 +1,81 @@
+name: Release
+
+# Releases are cut automatically:
+#   * pushing a tag `v*` releases that tag;
+#   * pushing to `main` (or running the workflow manually) reads the version
+#     from Cargo.toml and creates the tag `v<version>` at HEAD if it is missing,
+#     then builds and publishes the Windows binaries for it.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo --version
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $line = Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+            $tag = "v" + $line.Matches[0].Groups[1].Value
+          }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          Write-Host "Release tag: $tag"
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build (release)
+        run: cargo build --workspace --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/rwsl.exe dist/
+          Copy-Item target/release/rwslpath.exe dist/
+          Copy-Item README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath "rwsl-$tag-windows-x64.zip"
+          Get-FileHash "rwsl-$tag-windows-x64.zip" -Algorithm SHA256 | Format-List
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: rwsl ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          files: rwsl-*-windows-x64.zip
+          generate_release_notes: true
+          body: |
+            ## rwsl ${{ steps.version.outputs.tag }} — WSL 用户态层的 Rust 重写
+
+            下载 `rwsl-${{ steps.version.outputs.tag }}-windows-x64.zip`，解压后把 `rwsl.exe`、`rwslpath.exe` 放到 PATH 中即可。
+
+            - `rwsl -l -v`：列出发行版（直接调用 WSL 服务的 COM 接口 `ILxssUserSession`）
+            - `rwsl -d <发行版> -- <命令>`：在发行版中执行命令（WSL 2 socket 中继 / WSL 1 进程等待）
+            - `rwslpath -w /home`：Windows ↔ WSL 路径转换（`wslpath` 重实现）
+            - 零第三方 crate 依赖，MIT 许可
+
+            详见 [README](https://github.com/gyy147852qq-boop/rwsl#readme)。
