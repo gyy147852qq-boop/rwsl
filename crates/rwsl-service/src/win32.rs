@@ -307,3 +307,17 @@ pub struct VS_FIXEDFILEINFO {
     pub dwFileDateMS: u32,
     pub dwFileDateLS: u32,
 }
+
+
+// ---------------------------------------------------------------------------
+// ws2_32 ? Winsock. WSL hands its std handles (stdin/stdout/stderr/control/
+// interop) back as `system_handle(sh_socket)` outputs; the RPC runtime
+// marshals those with Winsock, which must be initialised in this process
+// first, exactly like wsl.exe does with `WSAStartup(MAKEWORD(2, 2))`.
+// ---------------------------------------------------------------------------
+
+#[link(name = "ws2_32")]
+extern "system" {
+    pub fn WSAStartup(wVersionRequested: u16, lpWSAData: *mut c_void) -> i32;
+    pub fn WSACleanup() -> i32;
+}
