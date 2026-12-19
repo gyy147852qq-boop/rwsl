@@ -1,4 +1,4 @@
-//! Small helpers to convert between Rust strings and UTF-16 / ANSI buffers.
+//! Small helpers to convert between Rust strings and UTF-16 / UTF-8 buffers.
 
 use crate::win32::*;
 
@@ -38,23 +38,14 @@ pub fn to_ansi(s: &str) -> Vec<u8> {
     v
 }
 
-/// Decodes an ANSI (ACP) byte slice into a Rust string (used for messages
-/// returned by the service).
+/// Decodes a NUL-terminated UTF-8 byte slice into a Rust string.
+///
+/// WSL's `LPCSTR` parameters and returned strings are UTF-8 (not the ANSI
+/// code page), which is why the roundtrip with [`to_ansi`] is lossless
+/// regardless of the system code page.
 pub fn ansi_to_string(bytes: &[u8]) -> String {
     let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
-    let bytes = &bytes[..end];
-    if bytes.is_empty() {
-        return String::new();
-    }
-    let needed = unsafe { MultiByteToWideChar(0, 0, bytes.as_ptr() as *const i8, bytes.len() as i32, std::ptr::null_mut(), 0) };
-    if needed <= 0 {
-        return String::from_utf8_lossy(bytes).into_owned();
-    }
-    let mut wide = vec![0u16; needed as usize];
-    unsafe {
-        MultiByteToWideChar(0, 0, bytes.as_ptr() as *const i8, bytes.len() as i32, wide.as_mut_ptr(), needed);
-    }
-    String::from_utf16_lossy(&wide)
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
 /// Returns the process current directory (`C:\Users\…`), if obtainable.
