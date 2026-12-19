@@ -58,16 +58,25 @@ use crate::win32::*;
 
 // vtable slots (see module docs)
 const IDX_CREATE_INSTANCE: usize = 3;
+const IDX_REGISTER_DISTRIBUTION: usize = 4;
+const IDX_REGISTER_DISTRIBUTION_PIPE: usize = 5;
 const IDX_GET_DISTRIBUTION_ID: usize = 6;
 const IDX_TERMINATE_DISTRIBUTION: usize = 7;
 const IDX_UNREGISTER_DISTRIBUTION: usize = 8;
 const IDX_CONFIGURE_DISTRIBUTION: usize = 9;
 const IDX_GET_DISTRIBUTION_CONFIGURATION: usize = 10;
 const IDX_GET_DEFAULT_DISTRIBUTION: usize = 11;
+const IDX_RESIZE_DISTRIBUTION: usize = 12;
 const IDX_SET_DEFAULT_DISTRIBUTION: usize = 13;
+const IDX_SET_SPARSE: usize = 14;
 const IDX_ENUMERATE_DISTRIBUTIONS: usize = 15;
 const IDX_CREATE_LX_PROCESS: usize = 16;
+const IDX_SET_VERSION: usize = 17;
+const IDX_EXPORT_DISTRIBUTION: usize = 18;
+const IDX_EXPORT_DISTRIBUTION_PIPE: usize = 19;
 const IDX_SHUTDOWN: usize = 23;
+const IDX_MOVE_DISTRIBUTION: usize = 25;
+const IDX_COMPACT_DISTRIBUTION: usize = 26;
 
 /// `LXSS_ERROR_INFO` from `wslservice.idl`.
 #[repr(C)]
@@ -646,6 +655,242 @@ impl UserSession {
             control: OwnedHandle::new(control),
             interop: OwnedHandle::new(interop),
         })
+    }
+
+    /// Exports a distribution to a file handle (`ExportDistribution`).
+    /// `stderr` is a write end of a pipe that receives the service's progress
+    /// messages (bsdtar output).
+    pub fn export_distribution(
+        &self,
+        guid: &Guid,
+        file: HANDLE,
+        stderr: HANDLE,
+        flags: u32,
+    ) -> Result<(), Error> {
+        let mut err = LxssErrorInfo::default();
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                *const Guid,
+                HANDLE,
+                HANDLE,
+                u32,
+                *mut LxssErrorInfo,
+            ) -> HRESULT = std::mem::transmute(self.slot(IDX_EXPORT_DISTRIBUTION));
+            f(self.ptr, guid, file, stderr, flags, &mut err)
+        };
+        finish("ExportDistribution", hr, &mut err)
+    }
+
+    /// Exports a distribution to a pipe handle (`ExportDistributionPipe`).
+    pub fn export_distribution_pipe(
+        &self,
+        guid: &Guid,
+        pipe: HANDLE,
+        stderr: HANDLE,
+        flags: u32,
+    ) -> Result<(), Error> {
+        let mut err = LxssErrorInfo::default();
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                *const Guid,
+                HANDLE,
+                HANDLE,
+                u32,
+                *mut LxssErrorInfo,
+            ) -> HRESULT = std::mem::transmute(self.slot(IDX_EXPORT_DISTRIBUTION_PIPE));
+            f(self.ptr, guid, pipe, stderr, flags, &mut err)
+        };
+        finish("ExportDistributionPipe", hr, &mut err)
+    }
+
+    /// Registers a new distribution from an archive file handle
+    /// (`RegisterDistribution`). Returns the installed name and its GUID.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_distribution(
+        &self,
+        name: Option<&str>,
+        version: u32,
+        file: HANDLE,
+        stderr: HANDLE,
+        target_directory: Option<&str>,
+        flags: u32,
+        vhd_size: u64,
+        package_family_name: Option<&str>,
+    ) -> Result<(Guid, String), Error> {
+        let name_w = name.map(to_wide);
+        let target_w = target_directory.map(to_wide);
+        let family_w = package_family_name.map(to_wide);
+        let mut err = LxssErrorInfo::default();
+        let mut installed: *mut u16 = null_mut();
+        let mut guid = Guid::ZERO;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                *const u16, // DistributionName
+                u32,        // Version
+                HANDLE,     // FileHandle
+                HANDLE,     // StderrHandle
+                *const u16, // TargetDirectory
+                u32,        // Flags
+                u64,        // VhdSize
+                *const u16, // PackageFamilyName
+                *mut *mut u16, // InstalledDistributionName
+                *mut LxssErrorInfo,
+                *mut Guid,  // pDistroGuid
+            ) -> HRESULT = std::mem::transmute(self.slot(IDX_REGISTER_DISTRIBUTION));
+            f(
+                self.ptr,
+                name_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                version,
+                file,
+                stderr,
+                target_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                flags,
+                vhd_size,
+                family_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                &mut installed,
+                &mut err,
+                &mut guid,
+            )
+        };
+        let mut installed_name = String::new();
+        unsafe {
+            if !installed.is_null() {
+                installed_name = from_wide_ptr(installed);
+                CoTaskMemFree(installed as *mut c_void);
+            }
+        }
+        finish("RegisterDistribution", hr, &mut err)?;
+        Ok((guid, installed_name))
+    }
+
+    /// Same as [`Self::register_distribution`] for a pipe (stdin) source:
+    /// `RegisterDistributionPipe`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_distribution_pipe(
+        &self,
+        name: Option<&str>,
+        version: u32,
+        pipe: HANDLE,
+        stderr: HANDLE,
+        target_directory: Option<&str>,
+        flags: u32,
+        vhd_size: u64,
+        package_family_name: Option<&str>,
+    ) -> Result<(Guid, String), Error> {
+        let name_w = name.map(to_wide);
+        let target_w = target_directory.map(to_wide);
+        let family_w = package_family_name.map(to_wide);
+        let mut err = LxssErrorInfo::default();
+        let mut installed: *mut u16 = null_mut();
+        let mut guid = Guid::ZERO;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                *const u16,
+                u32,
+                HANDLE,
+                HANDLE,
+                *const u16,
+                u32,
+                u64,
+                *const u16,
+                *mut *mut u16,
+                *mut LxssErrorInfo,
+                *mut Guid,
+            ) -> HRESULT = std::mem::transmute(self.slot(IDX_REGISTER_DISTRIBUTION_PIPE));
+            f(
+                self.ptr,
+                name_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                version,
+                pipe,
+                stderr,
+                target_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                flags,
+                vhd_size,
+                family_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                &mut installed,
+                &mut err,
+                &mut guid,
+            )
+        };
+        let mut installed_name = String::new();
+        unsafe {
+            if !installed.is_null() {
+                installed_name = from_wide_ptr(installed);
+                CoTaskMemFree(installed as *mut c_void);
+            }
+        }
+        finish("RegisterDistributionPipe", hr, &mut err)?;
+        Ok((guid, installed_name))
+    }
+
+    /// Converts a distribution between WSL 1 and WSL 2 (`SetVersion`).
+    pub fn set_version(&self, guid: &Guid, version: u32, stderr: HANDLE) -> Result<(), Error> {
+        let mut err = LxssErrorInfo::default();
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                *const Guid,
+                u32,
+                HANDLE,
+                *mut LxssErrorInfo,
+            ) -> HRESULT = std::mem::transmute(self.slot(IDX_SET_VERSION));
+            f(self.ptr, guid, version, stderr, &mut err)
+        };
+        finish("SetVersion", hr, &mut err)
+    }
+
+    /// Enables or disables sparse VHD mode (`SetSparse`).
+    pub fn set_sparse(&self, guid: &Guid, sparse: bool, allow_unsafe: bool) -> Result<(), Error> {
+        let mut err = LxssErrorInfo::default();
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(*mut c_void, *const Guid, u8, u8, *mut LxssErrorInfo) -> HRESULT =
+                std::mem::transmute(self.slot(IDX_SET_SPARSE));
+            f(self.ptr, guid, u8::from(sparse), u8::from(allow_unsafe), &mut err)
+        };
+        finish("SetSparse", hr, &mut err)
+    }
+
+    /// Resizes a distribution's virtual disk (`ResizeDistribution`).
+    pub fn resize_distribution(&self, guid: &Guid, output: HANDLE, new_size: u64) -> Result<(), Error> {
+        let mut err = LxssErrorInfo::default();
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                *const Guid,
+                HANDLE,
+                u64,
+                *mut LxssErrorInfo,
+            ) -> HRESULT = std::mem::transmute(self.slot(IDX_RESIZE_DISTRIBUTION));
+            f(self.ptr, guid, output, new_size, &mut err)
+        };
+        finish("ResizeDistribution", hr, &mut err)
+    }
+
+    /// Moves a distribution's files to another directory (`MoveDistribution`).
+    pub fn move_distribution(&self, guid: &Guid, location: &str) -> Result<(), Error> {
+        let location_w = to_wide(location);
+        let mut err = LxssErrorInfo::default();
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(*mut c_void, *const Guid, *const u16, *mut LxssErrorInfo) -> HRESULT =
+                std::mem::transmute(self.slot(IDX_MOVE_DISTRIBUTION));
+            f(self.ptr, guid, location_w.as_ptr(), &mut err)
+        };
+        finish("MoveDistribution", hr, &mut err)
+    }
+
+    /// Compacts a distribution's virtual disk (`CompactDistribution`).
+    pub fn compact_distribution(&self, guid: &Guid) -> Result<(), Error> {
+        let mut err = LxssErrorInfo::default();
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(*mut c_void, *const Guid, *mut LxssErrorInfo) -> HRESULT =
+                std::mem::transmute(self.slot(IDX_COMPACT_DISTRIBUTION));
+            f(self.ptr, guid, &mut err)
+        };
+        finish("CompactDistribution", hr, &mut err)
     }
 }
 
