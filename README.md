@@ -39,19 +39,20 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.1.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.1.1-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
 `rwsl` 的参数语法与 `wsl.exe` 兼容：选项在前，第一个非选项 token 就是要在 Linux 里执行的命令。
 
 ```powershell
-rwsl                              # 在默认发行版里启动交互式 shell
+rwsl                              # 在默认发行版里启动交互式登录 shell（与 wsl.exe 一致）
 rwsl -d Ubuntu-24.04 -- uname -a  # 在指定发行版里执行命令
 rwsl -d Ubuntu-24.04 -u root -e ls -la /root    # -e：直接执行，不经过默认 shell
 rwsl -d Ubuntu-24.04 --cd /tmp -- ls            # 指定 Linux 工作目录
 rwsl -d Ubuntu-24.04 --cd D:\WSL\Distro -- ls   # Windows 路径会被自动转换
-rwsl -l -v                        # 列出全部发行版（* 默认，状态，WSL 版本）
+rwsl -l                           # 列出全部发行版（标题行 + 名称，默认项带 (默认值)）
+rwsl -l -v                        # 表格：* 默认，英文状态（Running/Stopped），WSL 版本
 rwsl -l --running -q              # 只列正在运行的，只输出名字
 rwsl --status                     # 默认发行版 / 默认版本
 rwsl --version                    # rwsl 自身版本 + 已安装 WSL 版本 / 内核版本 / Windows 版本
@@ -95,7 +96,9 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 ### 2. 启动进程（`crates/rwsl-service/src/launch.rs`）
 
-`CreateLxProcess` 的参数与 `wsl.exe` 相同：UTF-8 的 argv、UTF-16 的工作目录与环境块、`%PATH%` 展开、标准句柄类型（控制台句柄 → `LxssHandleConsole`，管道/文件 → `LxssHandleInput` / `LxssHandleOutput` + 句柄值）、启动标志 `ENABLE_INTEROP | TRANSLATE_ENVIRONMENT`（`--shell-type login` 时加 `SHELL_LOGIN`）。
+`CreateLxProcess` 的参数与 `wsl.exe` 相同：UTF-8 的 argv、UTF-16 的工作目录与环境块、`%PATH%` 展开、标准句柄类型（控制台句柄 → `LxssHandleConsole`，管道/文件 → `LxssHandleInput` / `LxssHandleOutput` + 句柄值）。
+
+`Flags` 参数是服务的 `LXSS_CREATE_INSTANCE_FLAGS_*` 位域，**不是** `wsl.exe` 客户端的 `LXSS_LAUNCH_FLAG_*`（`svccomm.cpp` 会先做转换）。`rwsl` 固定传 `ALLOW_FS_UPGRADE (0x1)`，交互式默认 shell / `--shell-type login` 时加 `SHELL_LOGIN (0x10)`（此时 Filename 必须为空）。各位的取值已在 WSL 3.0.1.0 上逐一实测确认：`0x2` = `OPEN_EXISTING`（发行版未运行时返回 `E_NOT_SET`）、`0x4` = `IGNORE_CLIENT`、`0x8` = `USE_SYSTEM_DISTRO`、`0x10` = `SHELL_LOGIN`（带 Filename 时返回 `E_INVALIDARG`）。另外调用前必须先 `WSAStartup(2.2)`，否则 RPC 在接收服务返回的 socket 句柄时会以 `WSANOTINITIALISED (0x8007276D)` 失败。
 
 - **WSL 2**：服务不返回进程句柄，而是返回 5 个 socket —— `stdin`、`stdout`、`stderr`、`control`、`interop`。`rwsl` 起线程做双向中继；`control` 通道保持打开并转发终端尺寸变化（`LxInitMessageWindowSizeChanged`，20 字节）；主线程按 `MESSAGE_HEADER` 帧读取 `interop` 通道，收到 `LxInitMessageExitStatus`（type 9）后把消息原样回发作为确认，并返回其中的退出码。
 - **WSL 1**：返回真实进程句柄，`WaitForSingleObject` 后按 `WIFEXITED` 规则解码等待状态。
@@ -139,7 +142,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.1 版本未实现：`--import` / `--export` / `--install` / `--update` / `--mount` / `--unmount` / `--set-version` / `--debug-shell`；
 - WSL 2 的 Windows 互操作（在 Linux 里执行 `.exe`，`LxInitMessageCreateProcessUtilityVm`）未实现，收到该消息时忽略；
 - `ILxssUserSession` 是微软的内部接口，跨 WSL 版本可能变化；本项目按 WSL 3.x（MSI / Store 版）的 IDL 实现，服务端仍是已安装的 WSL，因此只应与它自带的客户端版本配套使用；
-- 已在 Windows 11 25H2（build 26200）+ WSL 3.0.1.0 上对照 `wsl.exe` 与 `wslpath` 验证，其他 WSL 版本未测试。
+- 已在 Windows 11 25H2（build 26200）+ WSL 3.0.1.0 上对照 `wsl.exe` 与 `wslpath` 真机验证：`-l` / `-l -v` / `-l --running` / `-l -q`（含中文系统下的标题、默认项后缀与英文状态列）、停止状态的发行版首次启动、stdin 管道、stdout/stderr 分离、退出码透传、`--cd` Windows 路径、`-u root` / 不存在的用户报错、`-t` / `--shutdown`、`rwslpath -a -u` / `-w`，其他 WSL 版本未测试。
 
 ## 许可
 
