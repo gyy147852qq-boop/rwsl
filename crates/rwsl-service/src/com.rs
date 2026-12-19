@@ -173,6 +173,15 @@ fn ensure_com() -> Result<(), Error> {
 
     ONCE.call_once(|| {
         unsafe {
+            // RPC needs Winsock initialized before it can receive the socket
+            // handles that CreateLxProcess returns (otherwise it fails with
+            // WSANOTINITIALISED / 0x8007276D).
+            let mut wsadata = [0u64; 64];
+            let ws = WSAStartup(0x0202, wsadata.as_mut_ptr() as *mut c_void);
+            if ws != 0 {
+                RESULT.store(hresult_from_win32(ws as u32), Ordering::SeqCst);
+                return;
+            }
             let hr = CoInitializeEx(null_mut(), COINIT_MULTITHREADED);
             // RPC_E_CHANGED_MODE: COM is already initialised on this thread
             // with another model — acceptable for our use.
