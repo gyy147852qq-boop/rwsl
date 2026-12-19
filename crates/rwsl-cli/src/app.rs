@@ -84,6 +84,12 @@ fn dispatch(o: &cli::Options) -> Result<i32, String> {
     if let Some(manage) = &o.manage {
         return cmd_manage(manage);
     }
+    if let Some(mount) = &o.mount {
+        return cmd_mount(mount);
+    }
+    if let Some(unmount) = &o.unmount {
+        return cmd_unmount(unmount);
+    }
     cmd_run(o)
 }
 
@@ -352,6 +358,77 @@ fn set_default_user(session: &UserSession, distro: &str, user: &str) -> Result<(
 }
 
 // ---------------------------------------------------------------------------
+// --mount / --unmount
+// ---------------------------------------------------------------------------
+
+fn cmd_mount(o: &cli::MountOptions) -> Result<i32, String> {
+    let session = connect()?;
+    let req = transfer::MountRequest {
+        disk: &o.disk,
+        vhd: o.vhd,
+        bare: o.bare,
+        partition: o.partition,
+        name: o.name.as_deref(),
+        fs_type: o.fs_type.as_deref(),
+        options: o.options.as_deref(),
+    };
+    match transfer::mount(&session, &req).map_err(|e| e.to_string())? {
+        transfer::MountOutcome::Bare => {
+            println!("{}", tr("Operation succeeded.", "操作成功完成。"));
+            Ok(0)
+        }
+        transfer::MountOutcome::Mounted { mount_name, disk } => {
+            if ui_language_is_chinese() {
+                println!("已成功将磁盘装载为“/mnt/wsl/{mount_name}”。");
+                println!("注意: 如果修改了 /etc/wsl.conf 中的 automount.root 设置，则位置会有所不同。");
+                println!("若要卸载和分离磁盘，请运行“rwsl --unmount {disk}”。");
+            } else {
+                println!("The disk was successfully mounted as '/mnt/wsl/{mount_name}'.");
+                println!(
+                    "Note: The location will be different if you have modified the automount.root setting in /etc/wsl.conf."
+                );
+                println!("To unmount and detach the disk, run 'rwsl --unmount {disk}'.");
+            }
+            Ok(0)
+        }
+        transfer::MountOutcome::MountFailed { linux_error, disk } => {
+            if ui_language_is_chinese() {
+                println!("磁盘已附加但装载失败: Linux 错误 {linux_error}。");
+                println!("如需更多详细信息，请在 WSL2 中运行 \"dmesg\"。");
+                println!("若要分离磁盘，请运行 \"rwsl --unmount {disk}\"。");
+            } else {
+                println!("The disk was attached but failed to mount: Linux error {linux_error}.");
+                println!("For more details, run 'dmesg' inside WSL2.");
+                println!("To detach the disk, run 'rwsl --unmount {disk}'.");
+            }
+            Ok(1)
+        }
+    }
+}
+
+fn cmd_unmount(o: &cli::UnmountOptions) -> Result<i32, String> {
+    let session = connect()?;
+    match transfer::unmount(&session, o.disk.as_deref()).map_err(|e| e.to_string())? {
+        transfer::UnmountOutcome::Detached => {
+            println!("{}", tr("Operation succeeded.", "操作成功完成。"));
+            Ok(0)
+        }
+        transfer::UnmountOutcome::DetachFailed { linux_error } => {
+            if ui_language_is_chinese() {
+                println!("磁盘分离失败: Linux 错误 {linux_error}。如需更多详细信息，请在 WSL2 中运行 \"dmesg\"。");
+                println!("若要强制 WSL2 停止并分离磁盘，请运行 \"rwsl --shutdown\"。");
+            } else {
+                println!(
+                    "The disk failed to detach: Linux error {linux_error}. For more details, please run 'dmesg' inside WSL2."
+                );
+                println!("To force WSL2 to stop and detach the disk, run 'rwsl --shutdown'.");
+            }
+            Ok(-1)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Running a command (the default verb)
 // ---------------------------------------------------------------------------
 
@@ -469,6 +546,14 @@ fn print_help() {
           --set-default-user <用户>  设置默认登录用户
           --resize <大小>         调整虚拟磁盘大小（如 40GB）
           --compact               压缩虚拟磁盘
+      --mount <磁盘> [选项]       将物理磁盘或 VHD 挂载到 WSL 2:
+          --vhd                   磁盘是 VHD/VHDX 文件
+          --bare, -b              只附加磁盘，不挂载文件系统
+          --name <名称>, -n       自定义挂载点名称
+          --type <类型>, -t       文件系统类型（默认 ext4）
+          --options <选项>, -o    额外的挂载选项
+          --partition <序号>, -p  要挂载的分区序号
+      --unmount [磁盘]            卸载并分离已挂载的磁盘（省略磁盘 = 全部）
   -h, --help                  显示此帮助
 
 示例:
@@ -512,6 +597,14 @@ Options:
           --set-default-user <user>  set the default login user
           --resize <size>         resize the virtual disk (e.g. 40GB)
           --compact               compact the virtual disk
+      --mount <disk> [options]    attach a disk or VHD to WSL 2 (and mount it):
+          --vhd                   <disk> is a VHD/VHDX file
+          --bare, -b              attach the disk without mounting a filesystem
+          --name <name>, -n       custom mount point name
+          --type <type>, -t       filesystem type (default ext4)
+          --options <opts>, -o    extra mount options
+          --partition <index>, -p partition index to mount
+      --unmount [disk]            unmount and detach a disk (omit disk = all)
   -h, --help                  show this help
 
 Examples:

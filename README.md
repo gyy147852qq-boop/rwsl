@@ -10,7 +10,7 @@
 ```
 rwsl (Rust)  ──COM/ILxssUserSession──▶  wslservice.exe ──▶  WSL 2 虚拟机 / WSL 1 进程
    │
-   ├─ rwsl      命令行：-d / -u / --cd / -e / -l / -v / -t / --shutdown / --status / --version / --export / --import / --set-version / --manage …
+   ├─ rwsl      命令行：-d / -u / --cd / -e / -l / -v / -t / --shutdown / --status / --version / --export / --import / --set-version / --manage / --mount / --unmount …
    ├─ rwslpath  wslpath 的重实现（-a / -u / -w / -m）
    └─ .wslconfig / /etc/wsl.conf 的解析器（rwsl-core）
 ```
@@ -26,6 +26,7 @@ rwsl (Rust)  ──COM/ILxssUserSession──▶  wslservice.exe ──▶  WSL 
 | `wslpath` | C | ✅ 用 Rust 重写（`rwsl-core::wslpath`，行为对照过真实 `wslpath`） |
 | 路径 / 尺寸 / 配置文件解析 | C++ | ✅ 用 Rust 重写（`rwsl-core`） |
 | 发行版管理（导出 / 导入 / 版本转换 / 移动 / 扩容 / 压缩 / 稀疏 / 默认用户） | C++（`wsl.exe` 管理命令） | ✅ 用 Rust 重写（`rwsl-service::transfer`，含服务 stderr 的管道中继） |
+| 磁盘挂载（`--mount` / `--unmount`：物理磁盘、VHD/VHDX、分区、挂载选项） | C++（`wsl.exe` 的 `Mount`/`Unmount`） | ✅ 用 Rust 重写（`AttachDisk` / `MountDisk` / `DetachDisk`） |
 | 服务端 `wslservice.exe`、WSL 2 轻量虚拟机、Linux 内核、init / relay（guest 侧）、ext4 VHDX | C/C++/Rust 混合 | ❌ 仍由微软组件承担 |
 
 换句话说：**从你的命令行到 WSL 服务之间的一切都是 Rust 写的**；虚拟机、内核和发行版文件系统本身仍由已安装的 WSL 提供。`rwsl` 的定位是 WSL 的"客户端 / 前端"重写，而不是重新发明虚拟机。
@@ -40,7 +41,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.2.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.3.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -87,7 +88,30 @@ rwsl --manage Ubuntu-24.04 --set-sparse false              # 改回前先 rwsl -
 
 `--import` 默认带 `--no-oobe` 语义（不启动首次登录初始化），与 `wsl.exe --import` 的默认行为一致；`--vhd` 等价于 `--format vhd`。`--resize` / `--set-sparse` 需要发行版完全停止，必要时先执行 `rwsl --shutdown`。
 
-`rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--mount`、`--unmount`、`--debug-shell`、`--web-download` 等较重的管理动词暂未实现，会明确提示改用系统 `wsl.exe`。
+### 磁盘挂载（0.3 新增）
+
+```powershell
+# 挂载 VHD/VHDX 里的 ext4 分区（默认自动选分区，挂载到 /mnt/wsl/<名称>）
+rwsl --mount D:\disks\data.vhdx --vhd
+rwsl --mount D:\disks\data.vhdx --vhd --name mydata
+
+# 指定分区、文件系统类型和挂载选项（选项透传给 Linux mount）
+rwsl --mount D:\disks\data.vhdx --vhd --partition 0 --type ext4 --options ro
+
+# 只把磁盘作为块设备附加到 WSL 2，不挂载（之后可在发行版里自己 lsblk / mkfs / mount）
+rwsl --mount D:\disks\data.vhdx --vhd --bare
+
+# 挂载物理磁盘（需要管理员权限；\\.\PhysicalDriveN 的写法原样传给服务）
+rwsl --mount \\.\PhysicalDrive2 --partition 2 --type ntfs
+
+# 卸载并分离磁盘；省略磁盘表示分离所有已挂载磁盘
+rwsl --unmount D:\disks\data.vhdx
+rwsl --unmount
+```
+
+`--mount` 的短选项与 `wsl.exe` 一致：`-b`（bare）、`-n`（name）、`-t`（type）、`-o`（options）、`-p`（partition）；也支持 `--name=...` 写法。挂载失败时会打印 Linux 错误码（如 `Linux error 19` = 设备不存在），退出码与 `wsl.exe` 相同。
+
+`rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--debug-shell`、`--web-download`、`--import-in-place` 等较重的管理动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
 
@@ -141,13 +165,14 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 ### 5. 发行版管理（`crates/rwsl-service/src/transfer.rs`）
 
-`ILxssUserSession` 的其余 vtable 槽位对应 WSL 的管理能力：`SetVersion`(17)、`ExportDistribution`(18) / `ExportDistributionPipe`(19)、`MoveDistribution`(25)、`CompactDistribution`(26)、`ResizeDistribution`(12)、`SetSparse`(14)、`RegisterDistributionPipe`(5)。
+`ILxssUserSession` 的其余 vtable 槽位对应 WSL 的管理能力：`SetVersion`(17)、`ExportDistribution`(18) / `ExportDistributionPipe`(19)、`AttachDisk`(20)、`DetachDisk`(21)、`MountDisk`(22)、`MoveDistribution`(25)、`CompactDistribution`(26)、`ResizeDistribution`(12)、`SetSparse`(14)、`RegisterDistributionPipe`(5)。
 
 - **导出 / 导入**：`ExportDistribution` / `ImportDistribution` 需要传入一个**真实文件句柄**（或管道句柄），服务直接往里面写 tar/VHD 流，因此 `--export` 先创建目标文件或用 `GetStdHandle` 拿 stdout 管道，`--import ... -` 从 stdin 管道读；gzip / xz 压缩由服务端按 flags（`EXPORT_FLAG_GZIP=2`、`XZIP=4`）完成。
 - **stderr 中继**：`resize` / `compact` / `export` 等长操作会由服务往 stderr 句柄写进度（如 `e2fsck`、`resize2fs` 输出）。`rwsl` 用 `CreatePipe` 造一条匿名管道，把写端作为 `system_handle` 传给服务，后台线程把读端内容实时转发到本进程 stderr，调用结束后关闭写端并 join 线程。
 - **`--set-default-user`**：先用 `rwsl -d <distro> -u root -- /usr/bin/id -u <user>` 取到 uid，再调 `ConfigureDistribution(uid, LXSS_DISTRO_FLAGS_UNCHANGED)` 写回。
 - **`--set-sparse`**：非稀疏磁盘上设 `true` 会被服务以 `0x80070057` 拒绝（与 `wsl.exe` 相同），`--allow-unsafe` 对应 `allow_unsafe` 标志；改回 `false` 前必须先 `--shutdown`，否则服务报共享冲突 `0x80070020`。
 - **`--resize`**：参数在 CLI 层解析为字节数（支持 `2TB`、`512MB` 等写法），服务会依次跑 `e2fsck` / `resize2fs`；要求发行版完全停止（仅 Stopped 但 VM 未关时服务返回 `0x8004030C`，与 `wsl.exe` 一致）。
+- **`--mount` / `--unmount`**：流程与 `WslClient.cpp` 的 `Mount()` / `Unmount()` 一致。`--mount` 先把磁盘附加到 WSL 2 虚拟机（`AttachDisk`，`--vhd` 用 `LXSS_ATTACH_MOUNT_FLAGS_VHD` 并把路径规范成绝对路径，否则用 `PASS_THROUGH`）；非 `--bare` 时再对同一路径调 `MountDisk(Disk, Flags, PartitionIndex, Name, Type, Options)`，服务返回的 `MountName`（`CoTaskMem` 字符串）就是 `/mnt/wsl/` 下的目录名。`--vhd` 时若错误为"已附加"（`0x80040312` / `0x80040318`）会忽略并继续挂载其它分区，与 `wsl.exe` 一致。`--unmount` 调 `DetachDisk`，遇到 `ERROR_FILE_NOT_FOUND`（`0x80070002`）会用绝对路径重试一次；`Result` 非 0 时按负的 Linux errno 打印失败信息。
 
 ## 工程结构
 
@@ -164,7 +189,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # rwsl-core + rwsl-cli 参数解析共 43 个单元测试
+cargo test --workspace          # rwsl-core + rwsl-cli 共 45 个单元测试
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -173,12 +198,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## 已知限制
 
-- 尚未实现：`--install` / `--update` / `--mount` / `--unmount` / `--debug-shell` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd`；
+- 尚未实现：`--install` / `--update` / `--debug-shell` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd` / `--import-in-place`；
 - `--export --vhd` 与 `--import --vhd` 的代码路径已按 IDL 实现，但在本机测试用小型发行版上，服务端和真实 `wsl.exe --vhd` 一样返回 `WSL_E_EXPORT_FAILED`（疑似依赖该发行版支持 VHD 导出），因此 VHD 路径未在真机成功验证；
 - WSL 2 的 Windows 互操作（在 Linux 里执行 `.exe`，`LxInitMessageCreateProcessUtilityVm`）未实现，收到该消息时忽略；
 - `ILxssUserSession` 是微软的内部接口，跨 WSL 版本可能变化；本项目按 WSL 3.x（MSI / Store 版）的 IDL 实现，服务端仍是已安装的 WSL，因此只应与它自带的客户端版本配套使用；
 - 已在 Windows 11 25H2（build 26200）+ WSL 3.0.1.0 上对照 `wsl.exe` 与 `wslpath` 真机验证：`-l` / `-l -v` / `-l --running` / `-l -q`（含中文系统下的标题、默认项后缀与英文状态列）、停止状态的发行版首次启动、stdin 管道、stdout/stderr 分离、退出码透传、`--cd` Windows 路径、`-u root` / 不存在的用户报错、`-t` / `--shutdown`、`rwslpath -a -u` / `-w`；
 - 0.2.0 新增管理动词在同一环境真机验证：用自制的 ~4 MB 精简 rootfs 导入两个发行版，`--export` 的 tar 与 `wsl.exe --export` 结果 SHA-256 完全一致（75 个条目逐条一致）；`--export` 到 stdout 管道、`--import` 从 stdin 管道、`--format tar.gz` 导出并导入、`--set-version` 1↔2 往返（WSL 1 下进程正常退出且退出码正确透传）、`--set-default-user`（成功与不存在用户报错）、`--move`（注册表 BasePath 更新且可运行）、`--resize 2TB`、`--compact`、`--set-sparse true/false`（含 `--allow-unsafe` 与共享冲突、非稀疏盘拒绝等与 `wsl.exe` 一致的错误码）全部通过；WSL 1 下原 `WaitForSingleObject` 挂起问题改用 lxbus IOCTL 后修复。其他 WSL 版本未测试。
+- 0.3.0 新增的 `--mount` / `--unmount` 在同一环境真机验证：用一个带 ext4 的 96 MB VHDX 测试，`rwsl --mount <vhdx> --vhd` 成功挂载为 `/mnt/wsl/DWSLrwslmounttestvhdx`（挂载名与 `wsl.exe` 完全一致），在 Ubuntu 内可读写该分区内容；`--name`、`--options ro`（`/proc/mounts` 显示 `ro`，写入被拒）、`--partition 0`、`--bare`（仅附加为块设备，不产生挂载点）、相对路径自动转绝对路径全部通过；`--partition 1`（ENOENT → `Linux error 2`）、`--type bogus`（ENODEV → `Linux error 19`）的退出码与错误号与 `wsl.exe` 一致；`--unmount <vhdx>`（含相对路径与 `ERROR_FILE_NOT_FOUND` 重试）与 `--unmount`（全部卸载）均成功，挂载目录被移除；不存在文件、非管理员挂载 `\\.\PhysicalDrive99`（`0x80040315`）的报错与 `wsl.exe` 对应。物理磁盘的真实挂载（非 VHD）因需要管理员权限未在本机验证。
 
 ## 许可
 

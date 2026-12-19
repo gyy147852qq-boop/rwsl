@@ -22,6 +22,9 @@
 //!   --manage <distro> --set-sparse <true|false> [--allow-unsafe]
 //!                     | --move <dir> | --set-default-user <user>
 //!                     | --resize <size> | --compact
+//!   --mount <disk> [--vhd] [--bare] [--name <n>|-n] [--type <t>|-t]
+//!                  [--options <o>|-o] [--partition <n>|-p]
+//!   --unmount [disk]
 //!   --                          stop option parsing; the rest is the command
 //!   -h, --help                  this help
 //! ```
@@ -80,6 +83,25 @@ pub struct ManageOptions {
     pub action: ManageAction,
 }
 
+/// Parsed `rwsl --mount <Disk> [options]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountOptions {
+    pub disk: String,
+    pub vhd: bool,
+    pub bare: bool,
+    /// 1-based when given on the command line; 0 lets the service pick.
+    pub partition: u32,
+    pub name: Option<String>,
+    pub fs_type: Option<String>,
+    pub options: Option<String>,
+}
+
+/// Parsed `rwsl --unmount [Disk]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnmountOptions {
+    pub disk: Option<String>,
+}
+
 /// Parsed command line.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Options {
@@ -106,6 +128,8 @@ pub struct Options {
     pub import: Option<ImportOptions>,
     pub set_version: Option<SetVersionOptions>,
     pub manage: Option<ManageOptions>,
+    pub mount: Option<MountOptions>,
+    pub unmount: Option<UnmountOptions>,
     /// A `wsl.exe` verb that this rewrite does not implement yet.
     pub unsupported: Option<String>,
 }
@@ -125,8 +149,6 @@ impl std::error::Error for ParseError {}
 const UNSUPPORTED_VERBS: &[&str] = &[
     "--install",
     "--update",
-    "--mount",
-    "--unmount",
     "--debug-shell",
     "--web-download",
     "--no-distribution",
@@ -218,6 +240,14 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
             }
             "--manage" => {
                 o.manage = Some(parse_manage(&args[i + 1..])?);
+                return Ok(o);
+            }
+            "--mount" => {
+                o.mount = Some(parse_mount(&args[i + 1..])?);
+                return Ok(o);
+            }
+            "--unmount" => {
+                o.unmount = Some(parse_unmount(&args[i + 1..])?);
                 return Ok(o);
             }
             other if UNSUPPORTED_VERBS.contains(&other) => {
@@ -475,6 +505,88 @@ fn parse_resize_size(value: &str) -> Result<u64, ParseError> {
     }
 }
 
+fn parse_partition(value: &str) -> Result<u32, ParseError> {
+    value
+        .parse::<u32>()
+        .map_err(|_| ParseError(format!("Invalid partition '{value}' (expected a number)")))
+}
+
+/// `--mount <Disk> [--vhd] [--bare|-b] [--name|-n <name>] [--type|-t <type>]
+/// [--options|-o <options>] [--partition|-p <n>]`
+fn parse_mount(args: &[String]) -> Result<MountOptions, ParseError> {
+    let mut disk: Option<String> = None;
+    let mut vhd = false;
+    let mut bare = false;
+    let mut partition = 0u32;
+    let mut name: Option<String> = None;
+    let mut fs_type: Option<String> = None;
+    let mut options: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let tok = args[i].as_str();
+        match tok {
+            "--vhd" => {
+                vhd = true;
+                i += 1;
+            }
+            "--bare" | "-b" => {
+                bare = true;
+                i += 1;
+            }
+            "--name" | "-n" => name = Some(take_value(args, &mut i, tok)?),
+            "--type" | "-t" => fs_type = Some(take_value(args, &mut i, tok)?),
+            "--options" | "-o" => options = Some(take_value(args, &mut i, tok)?),
+            "--partition" | "-p" => {
+                let value = take_value(args, &mut i, tok)?;
+                partition = parse_partition(&value)?;
+            }
+            _ => {
+                if let Some((flag, value)) = tok.split_once('=') {
+                    if value.is_empty() {
+                        return Err(ParseError(format!("Missing value for option: {flag}")));
+                    }
+                    match flag {
+                        "--name" => name = Some(value.to_string()),
+                        "--type" => fs_type = Some(value.to_string()),
+                        "--options" => options = Some(value.to_string()),
+                        "--partition" => partition = parse_partition(value)?,
+                        _ => return Err(ParseError(format!("Invalid command line option: {tok}"))),
+                    }
+                    i += 1;
+                } else if is_option(tok) {
+                    return Err(ParseError(format!("Invalid command line option: {tok}")));
+                } else if disk.is_none() {
+                    disk = Some(tok.to_string());
+                    i += 1;
+                } else {
+                    return Err(ParseError(format!("Unexpected argument for --mount: {tok}")));
+                }
+            }
+        }
+    }
+    let Some(disk) = disk else {
+        return Err(ParseError(
+            "--mount expects <Disk> [--vhd] [--bare] [--name <name>] [--type <type>] [--options <opts>] [--partition <n>]".into(),
+        ));
+    };
+    Ok(MountOptions { disk, vhd, bare, partition, name, fs_type, options })
+}
+
+/// `--unmount [<Disk>]`
+fn parse_unmount(args: &[String]) -> Result<UnmountOptions, ParseError> {
+    let mut disk: Option<String> = None;
+    for tok in args {
+        if is_option(tok) {
+            return Err(ParseError(format!("Invalid command line option: {tok}")));
+        }
+        if disk.is_some() {
+            return Err(ParseError("--unmount expects at most one <Disk>".into()));
+        }
+        disk = Some(tok.clone());
+    }
+    Ok(UnmountOptions { disk })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,7 +662,54 @@ mod tests {
     #[test]
     fn unsupported_verbs_are_recognised() {
         assert_eq!(p(&["--install"]).unsupported.as_deref(), Some("--install"));
-        assert_eq!(p(&["--mount", "x"]).unsupported.as_deref(), Some("--mount"));
+        assert_eq!(p(&["--update"]).unsupported.as_deref(), Some("--update"));
+        assert_eq!(p(&["--debug-shell"]).unsupported.as_deref(), Some("--debug-shell"));
+    }
+
+    #[test]
+    fn mount_parses_disk_and_options() {
+        let o = p(&["--mount", "D:\\disk.vhdx", "--vhd"]).mount.unwrap();
+        assert_eq!(o.disk, "D:\\disk.vhdx");
+        assert!(o.vhd && !o.bare);
+        assert_eq!(o.partition, 0);
+        assert_eq!((o.name, o.fs_type, o.options), (None, None, None));
+
+        let o = p(&[
+            "--mount", "\\\\.\\PhysicalDrive1", "--partition", "2", "--type", "ext4", "--options", "ro", "--name", "data",
+        ])
+        .mount
+        .unwrap();
+        assert_eq!(o.disk, "\\\\.\\PhysicalDrive1");
+        assert!(!o.vhd);
+        assert_eq!(o.partition, 2);
+        assert_eq!(o.fs_type.as_deref(), Some("ext4"));
+        assert_eq!(o.options.as_deref(), Some("ro"));
+        assert_eq!(o.name.as_deref(), Some("data"));
+
+        let o = p(&["--mount", "--bare", "-p", "1", "--name=my disk", "--type=xfs", "--options=noatime", "d.vhd", "--vhd"])
+            .mount
+            .unwrap();
+        assert!(o.bare && o.vhd);
+        assert_eq!(o.partition, 1);
+        assert_eq!(o.name.as_deref(), Some("my disk"));
+        assert_eq!(o.fs_type.as_deref(), Some("xfs"));
+        assert_eq!(o.options.as_deref(), Some("noatime"));
+        assert_eq!(o.disk, "d.vhd");
+
+        assert!(parse(&["--mount".into()]).is_err());
+        assert!(parse(&["--mount".into(), "d.vhd".into(), "--partition".into(), "x".into()]).is_err());
+        assert!(parse(&["--mount".into(), "d.vhd".into(), "extra".into()]).is_err());
+        assert!(parse(&["--mount".into(), "d.vhd".into(), "--bogus".into()]).is_err());
+    }
+
+    #[test]
+    fn unmount_takes_optional_disk() {
+        let o = p(&["--unmount"]).unmount.unwrap();
+        assert_eq!(o.disk, None);
+        let o = p(&["--unmount", "D:\\disk.vhdx"]).unmount.unwrap();
+        assert_eq!(o.disk.as_deref(), Some("D:\\disk.vhdx"));
+        assert!(parse(&["--unmount".into(), "a".into(), "b".into()]).is_err());
+        assert!(parse(&["--unmount".into(), "--vhd".into()]).is_err());
     }
 
     #[test]

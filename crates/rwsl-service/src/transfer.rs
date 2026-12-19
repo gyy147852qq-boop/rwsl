@@ -1,5 +1,6 @@
 //! Higher-level distribution management on top of the raw COM calls:
-//! `--export`, `--import`, `--set-version` and the `--manage` actions.
+//! `--export`, `--import`, `--set-version`, the `--manage` actions and disk
+//! mounting (`--mount` / `--unmount`).
 //!
 //! These mirror what `wsl.exe` does around `ILxssUserSession`:
 //!
@@ -31,6 +32,14 @@ pub const EXPORT_FLAG_XZIP: u32 = 0x4;
 pub const IMPORT_FLAG_VHD: u32 = 0x1;
 pub const IMPORT_FLAG_CREATE_SHORTCUT: u32 = 0x2;
 pub const IMPORT_FLAG_NO_OOBE: u32 = 0x4;
+
+/// `LXSS_ATTACH_MOUNT_FLAGS_*` from `wslservice.idl`.
+pub const ATTACH_MOUNT_FLAG_PASS_THROUGH: u32 = 0x1;
+pub const ATTACH_MOUNT_FLAG_VHD: u32 = 0x2;
+
+const WSL_E_USER_VHD_ALREADY_ATTACHED: i32 = 0x8004_0312u32 as i32;
+const WSL_E_DISK_ALREADY_ATTACHED: i32 = 0x8004_0318u32 as i32;
+const HRESULT_FROM_WIN32_ERROR_FILE_NOT_FOUND: i32 = 0x8007_0002u32 as i32;
 
 /// A pipe whose write end is handed to the service and whose read end is
 /// pumped to this process's stderr by a background thread.
@@ -285,4 +294,91 @@ pub fn move_distro(session: &UserSession, distro: &str, location: &str) -> Resul
     let guid = session.get_distribution_id(distro)?;
     let location = full_path(location);
     session.move_distribution(&guid, &location)
+}
+
+/// Parameters of `wsl --mount <Disk> [options]`.
+pub struct MountRequest<'a> {
+    pub disk: &'a str,
+    pub vhd: bool,
+    pub bare: bool,
+    pub partition: u32,
+    pub name: Option<&'a str>,
+    pub fs_type: Option<&'a str>,
+    pub options: Option<&'a str>,
+}
+
+/// What `--mount` ended up doing, mirroring `Mount()` in `WslClient.cpp`.
+#[derive(Debug)]
+pub enum MountOutcome {
+    /// `--bare`: the disk is attached as a block device but not mounted.
+    Bare,
+    /// Mounted successfully; the payload is the directory name under `/mnt/wsl`.
+    Mounted { mount_name: String, disk: String },
+    /// The disk was attached but the guest-side mount failed with a Linux errno.
+    MountFailed { linux_error: i32, disk: String },
+}
+
+/// `wsl --mount <Disk> [--vhd] [--bare] [--partition <n>] [--type <t>] [--options <o>] [--name <n>]`
+///
+/// Like `wsl.exe`: attaches the disk first (ignoring "already attached" errors
+/// unless `--bare` was requested, since several partitions of one disk can be
+/// mounted), then mounts the requested partition inside WSL 2.
+pub fn mount(session: &UserSession, req: &MountRequest<'_>) -> Result<MountOutcome, Error> {
+    let flags = if req.vhd { ATTACH_MOUNT_FLAG_VHD } else { ATTACH_MOUNT_FLAG_PASS_THROUGH };
+    let disk = if req.vhd { full_path(req.disk) } else { req.disk.to_string() };
+
+    if let Err(e) = session.attach_disk(&disk, flags) {
+        let ignorable = matches!(
+            e,
+            Error::HResult { hr, .. }
+                if hr == WSL_E_DISK_ALREADY_ATTACHED || hr == WSL_E_USER_VHD_ALREADY_ATTACHED
+        );
+        if req.bare || !ignorable {
+            return Err(e);
+        }
+    }
+
+    if req.bare {
+        return Ok(MountOutcome::Bare);
+    }
+
+    let result = session.mount_disk(&disk, flags, req.partition, req.name, req.fs_type, req.options)?;
+    if result.result != 0 {
+        Ok(MountOutcome::MountFailed { linux_error: -result.result, disk })
+    } else {
+        Ok(MountOutcome::Mounted { mount_name: result.mount_name, disk })
+    }
+}
+
+/// Result of `--unmount`.
+#[derive(Debug)]
+pub enum UnmountOutcome {
+    Detached,
+    /// The guest-side unmount/detach failed with a Linux errno.
+    DetachFailed { linux_error: i32 },
+}
+
+/// `wsl --unmount [<Disk>]`
+///
+/// `disk == None` detaches every disk mounted by WSL. A bare `ERROR_FILE_NOT_FOUND`
+/// from the service is retried once with the absolute path, like `wsl.exe` does.
+pub fn unmount(session: &UserSession, disk: Option<&str>) -> Result<UnmountOutcome, Error> {
+    let (result, _step) = match session.detach_disk(disk) {
+        Ok(v) => v,
+        Err(e) => {
+            let not_found = matches!(e, Error::HResult { hr, .. } if hr == HRESULT_FROM_WIN32_ERROR_FILE_NOT_FOUND);
+            match disk {
+                Some(path) if not_found => {
+                    let absolute = full_path(path);
+                    session.detach_disk(Some(&absolute))?
+                }
+                _ => return Err(e),
+            }
+        }
+    };
+    if result != 0 {
+        Ok(UnmountOutcome::DetachFailed { linux_error: -result })
+    } else {
+        Ok(UnmountOutcome::Detached)
+    }
 }

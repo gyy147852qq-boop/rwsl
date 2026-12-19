@@ -78,6 +78,8 @@ jobs:
             - `rwsl --export <发行版> <文件>` / `rwsl --import <发行版> <目录> <文件>`：导出 / 导入发行版（tar / tar.gz / tar.xz，`-` 走 stdin/stdout 管道）
             - `rwsl --set-version <发行版> <1|2>`：WSL 1 / WSL 2 转换
             - `rwsl --manage <发行版> --set-sparse|--move|--set-default-user|--resize|--compact`：发行版维护操作
+            - `rwsl --mount <磁盘> [--vhd] [--bare] [--partition|-p N] [--type|-t ext4] [--options|-o ro] [--name|-n 名称]`：把物理磁盘或 VHD/VHDX 挂载进 WSL 2
+            - `rwsl --unmount [磁盘]`：卸载并分离已挂载的磁盘（省略磁盘 = 全部）
             - `rwslpath -w /home`：Windows ↔ WSL 路径转换（`wslpath` 重实现）
             - 零第三方 crate 依赖，MIT 许可
 

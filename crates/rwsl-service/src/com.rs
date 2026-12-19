@@ -30,6 +30,9 @@
 //!                                  20  AttachDisk
 //!                                  21  DetachDisk
 //!                                  22  MountDisk
+//!                                  20  AttachDisk
+//!                                  21  DetachDisk
+//!                                  22  MountDisk
 //!                                  23  Shutdown
 //!                                  24  ImportDistributionInplace
 //!                                  25  MoveDistribution
@@ -74,6 +77,9 @@ const IDX_CREATE_LX_PROCESS: usize = 16;
 const IDX_SET_VERSION: usize = 17;
 const IDX_EXPORT_DISTRIBUTION: usize = 18;
 const IDX_EXPORT_DISTRIBUTION_PIPE: usize = 19;
+const IDX_ATTACH_DISK: usize = 20;
+const IDX_DETACH_DISK: usize = 21;
+const IDX_MOUNT_DISK: usize = 22;
 const IDX_SHUTDOWN: usize = 23;
 const IDX_MOVE_DISTRIBUTION: usize = 25;
 const IDX_COMPACT_DISTRIBUTION: usize = 26;
@@ -898,6 +904,118 @@ impl UserSession {
         };
         finish("CompactDistribution", hr, &mut err)
     }
+
+    /// Attaches a disk (physical pass-through or a VHD/VHDX file) to the
+    /// WSL 2 virtual machine (`AttachDisk`).
+    pub fn attach_disk(&self, disk: &str, flags: u32) -> Result<(), Error> {
+        let disk_w = to_wide(disk);
+        let mut err = LxssErrorInfo::default();
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(*mut c_void, *const u16, u32, *mut LxssErrorInfo) -> HRESULT =
+                std::mem::transmute(self.slot(IDX_ATTACH_DISK));
+            f(self.ptr, disk_w.as_ptr(), flags, &mut err)
+        };
+        finish("AttachDisk", hr, &mut err)
+    }
+
+    /// Detaches a disk (`DetachDisk`). `disk == None` detaches every disk
+    /// mounted by WSL. Returns `(Result, Step)`: `Result` is 0 on success or a
+    /// negated Linux errno when the guest side failed.
+    pub fn detach_disk(&self, disk: Option<&str>) -> Result<(i32, i32), Error> {
+        let disk_w = disk.map(to_wide);
+        let mut err = LxssErrorInfo::default();
+        let mut result: i32 = -1;
+        let mut step: i32 = 0;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                *const u16,
+                *mut i32,
+                *mut i32,
+                *mut LxssErrorInfo,
+            ) -> HRESULT = std::mem::transmute(self.slot(IDX_DETACH_DISK));
+            f(
+                self.ptr,
+                disk_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                &mut result,
+                &mut step,
+                &mut err,
+            )
+        };
+        finish("DetachDisk", hr, &mut err)?;
+        Ok((result, step))
+    }
+
+    /// Mounts a partition of an attached disk inside WSL 2 (`MountDisk`).
+    /// `result == 0` means success and `mount_name` is the directory under
+    /// `/mnt/wsl`; a non-zero `result` is a negated Linux errno.
+    #[allow(clippy::too_many_arguments)]
+    pub fn mount_disk(
+        &self,
+        disk: &str,
+        flags: u32,
+        partition_index: u32,
+        name: Option<&str>,
+        fs_type: Option<&str>,
+        options: Option<&str>,
+    ) -> Result<MountDiskResult, Error> {
+        let disk_w = to_wide(disk);
+        let name_w = name.map(to_wide);
+        let type_w = fs_type.map(to_wide);
+        let options_w = options.map(to_wide);
+        let mut err = LxssErrorInfo::default();
+        let mut result: i32 = 0;
+        let mut step: i32 = 0;
+        let mut mount_name: *mut u16 = null_mut();
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,
+                *const u16,   // Disk
+                u32,          // Flags
+                u32,          // PartitionIndex
+                *const u16,   // Name
+                *const u16,   // Type
+                *const u16,   // Options
+                *mut i32,     // Result
+                *mut i32,     // Step
+                *mut *mut u16, // MountName
+                *mut LxssErrorInfo,
+            ) -> HRESULT = std::mem::transmute(self.slot(IDX_MOUNT_DISK));
+            f(
+                self.ptr,
+                disk_w.as_ptr(),
+                flags,
+                partition_index,
+                name_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                type_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                options_w.as_ref().map_or(null(), |w| w.as_ptr()),
+                &mut result,
+                &mut step,
+                &mut mount_name,
+                &mut err,
+            )
+        };
+        let mut mount_name_str = String::new();
+        unsafe {
+            if !mount_name.is_null() {
+                mount_name_str = from_wide_ptr(mount_name);
+                CoTaskMemFree(mount_name as *mut c_void);
+            }
+        }
+        finish("MountDisk", hr, &mut err)?;
+        Ok(MountDiskResult { result, step, mount_name: mount_name_str })
+    }
+}
+
+/// Result of `ILxssUserSession::MountDisk`.
+#[derive(Debug, Clone, Default)]
+pub struct MountDiskResult {
+    /// 0 on success, otherwise a negated Linux errno (e.g. `-22` = `EINVAL`).
+    pub result: i32,
+    /// The mount step that failed (`LxInitCreateInstanceStep*`).
+    pub step: i32,
+    /// Directory name under `/mnt/wsl` on success.
+    pub mount_name: String,
 }
 
 /// Converts a failed `HRESULT` + `LXSS_ERROR_INFO` into an [`Error`] and frees
