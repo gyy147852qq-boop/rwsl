@@ -660,6 +660,9 @@ impl UserSession {
     /// Exports a distribution to a file handle (`ExportDistribution`).
     /// `stderr` is a write end of a pipe that receives the service's progress
     /// messages (bsdtar output).
+    // The `HANDLE` arguments are opaque Win32 handle values forwarded to the
+    // out-of-process COM proxy; they are never dereferenced here.
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn export_distribution(
         &self,
         guid: &Guid,
@@ -683,6 +686,7 @@ impl UserSession {
     }
 
     /// Exports a distribution to a pipe handle (`ExportDistributionPipe`).
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn export_distribution_pipe(
         &self,
         guid: &Guid,
@@ -707,7 +711,7 @@ impl UserSession {
 
     /// Registers a new distribution from an archive file handle
     /// (`RegisterDistribution`). Returns the installed name and its GUID.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::not_unsafe_ptr_arg_deref)]
     pub fn register_distribution(
         &self,
         name: Option<&str>,
@@ -768,7 +772,7 @@ impl UserSession {
 
     /// Same as [`Self::register_distribution`] for a pipe (stdin) source:
     /// `RegisterDistributionPipe`.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, clippy::not_unsafe_ptr_arg_deref)]
     pub fn register_distribution_pipe(
         &self,
         name: Option<&str>,
@@ -828,6 +832,7 @@ impl UserSession {
     }
 
     /// Converts a distribution between WSL 1 and WSL 2 (`SetVersion`).
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn set_version(&self, guid: &Guid, version: u32, stderr: HANDLE) -> Result<(), Error> {
         let mut err = LxssErrorInfo::default();
         let hr = unsafe {
@@ -855,6 +860,7 @@ impl UserSession {
     }
 
     /// Resizes a distribution's virtual disk (`ResizeDistribution`).
+    #[allow(clippy::not_unsafe_ptr_arg_deref)]
     pub fn resize_distribution(&self, guid: &Guid, output: HANDLE, new_size: u64) -> Result<(), Error> {
         let mut err = LxssErrorInfo::default();
         let hr = unsafe {

@@ -74,7 +74,10 @@ jobs:
             下载 `rwsl-${{ steps.version.outputs.tag }}-windows-x64.zip`，解压后把 `rwsl.exe`、`rwslpath.exe` 放到 PATH 中即可。
 
             - `rwsl -l -v`：列出发行版（直接调用 WSL 服务的 COM 接口 `ILxssUserSession`）
-            - `rwsl -d <发行版> -- <命令>`：在发行版中执行命令（WSL 2 socket 中继 / WSL 1 进程等待）
+            - `rwsl -d <发行版> -- <命令>`：在发行版中执行命令（WSL 2 socket 中继 / WSL 1 lxbus IOCTL 等待）
+            - `rwsl --export <发行版> <文件>` / `rwsl --import <发行版> <目录> <文件>`：导出 / 导入发行版（tar / tar.gz / tar.xz，`-` 走 stdin/stdout 管道）
+            - `rwsl --set-version <发行版> <1|2>`：WSL 1 / WSL 2 转换
+            - `rwsl --manage <发行版> --set-sparse|--move|--set-default-user|--resize|--compact`：发行版维护操作
             - `rwslpath -w /home`：Windows ↔ WSL 路径转换（`wslpath` 重实现）
             - 零第三方 crate 依赖，MIT 许可
 
