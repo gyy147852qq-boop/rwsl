@@ -11,9 +11,11 @@
 //! 3. Relay threads pump bytes between those sockets and our own standard
 //!    handles; the `control` socket carries terminal-resize messages
 //!    (`LxInitMessageWindowSizeChanged`).
-//! 4. The `interop` socket carries `MESSAGE_HEADER`-framed messages; the one
-//!    that matters here is `LxInitMessageExitStatus` (type 9), whose 4-byte
-//!    payload is the Linux exit code. We echo it back as an acknowledgement.
+//! 4. The `interop` socket carries `MESSAGE_HEADER`-framed messages:
+//!    `LxInitMessageExitStatus` (type 9), whose 4-byte payload is the Linux
+//!    exit code (we echo it back as an acknowledgement), and
+//!    `LxInitMessageCreateProcessUtilityVm` (type 8), a request from the guest
+//!    to run a Windows `.exe` — handed off to `interop.rs`.
 //!
 //! For WSL 1 the service returns a real process handle; we wait on it and
 //! decode the wait status (`WIFEXITED` → `status >> 8`).
@@ -236,7 +238,7 @@ fn run_vm_mode(
     stdout_is_console: bool,
     conout: Option<RawHandle>,
 ) -> Result<i32, Error> {
-    let LxProcessHandles { std_in, std_out, std_err, control, interop, .. } = proc;
+    let LxProcessHandles { std_in, std_out, std_err, control, interop, instance_id, .. } = proc;
 
     let out_thread = std_out.map(|sock| thread::spawn(move || relay_socket_to_handle(&sock, stdout)));
     let err_thread = std_err.map(|sock| thread::spawn(move || relay_socket_to_handle(&sock, stderr)));
@@ -254,7 +256,7 @@ fn run_vm_mode(
     };
 
     let code = match interop.as_ref() {
-        Some(channel) => read_exit_code(channel),
+        Some(channel) => read_exit_code(channel, instance_id),
         None => Ok(1),
     };
 
@@ -278,7 +280,7 @@ fn run_vm_mode(
     code
 }
 
-fn read_exit_code(channel: &OwnedHandle) -> Result<i32, Error> {
+fn read_exit_code(channel: &OwnedHandle, instance_id: Guid) -> Result<i32, Error> {
     loop {
         let mut header = [0u8; 16];
         if !read_exact(channel, &mut header)? {
@@ -309,8 +311,15 @@ fn read_exit_code(channel: &OwnedHandle) -> Result<i32, Error> {
                 return Ok(code);
             }
             LX_INIT_MESSAGE_CREATE_PROCESS_UTILITY_VM => {
-                // Windows interop request (launching a .exe from inside the
-                // distro) — not implemented in 0.1; ignored.
+                // Windows interop request (a Linux process is executing a
+                // .exe): hand the full message (header + body) to a worker
+                // thread, which connects back to the guest's vsock port and
+                // launches the Windows process. The main loop keeps waiting
+                // for the Linux process's exit status.
+                let mut full = Vec::with_capacity(header.len() + body.len());
+                full.extend_from_slice(&header);
+                full.extend_from_slice(&body);
+                crate::interop::handle_vm_interop(instance_id, full);
             }
             _ => {}
         }

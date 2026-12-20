@@ -75,6 +75,7 @@ jobs:
 
             - `rwsl -l -v`：列出发行版（直接调用 WSL 服务的 COM 接口 `ILxssUserSession`）
             - `rwsl -d <发行版> -- <命令>`：在发行版中执行命令（WSL 2 socket 中继 / WSL 1 lxbus IOCTL 等待）
+            - `rwsl -d <发行版> -- /mnt/c/Windows/System32/cmd.exe /c …`：Windows 互操作 —— 在 WSL 2 中直接执行 `.exe`（Hyper-V socket + 管道中继 + `CreateProcessW`，支持 stdin/stdout/stderr、`WSLENV` 与退出码透传）
             - `rwsl --export <发行版> <文件>` / `rwsl --import <发行版> <目录> <文件>`：导出 / 导入发行版（tar / tar.gz / tar.xz，`-` 走 stdin/stdout 管道）
             - `rwsl --set-version <发行版> <1|2>`：WSL 1 / WSL 2 转换
             - `rwsl --manage <发行版> --set-sparse|--move|--set-default-user|--resize|--compact`：发行版维护操作

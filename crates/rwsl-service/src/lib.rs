@@ -25,6 +25,7 @@ pub mod com;
 pub mod console;
 pub mod error;
 pub mod handle;
+pub mod interop;
 pub mod launch;
 pub mod registry;
 pub mod strings;

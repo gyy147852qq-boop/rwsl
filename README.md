@@ -27,6 +27,7 @@ rwsl (Rust)  ──COM/ILxssUserSession──▶  wslservice.exe ──▶  WSL 
 | 路径 / 尺寸 / 配置文件解析 | C++ | ✅ 用 Rust 重写（`rwsl-core`） |
 | 发行版管理（导出 / 导入 / 版本转换 / 移动 / 扩容 / 压缩 / 稀疏 / 默认用户） | C++（`wsl.exe` 管理命令） | ✅ 用 Rust 重写（`rwsl-service::transfer`，含服务 stderr 的管道中继） |
 | 磁盘挂载（`--mount` / `--unmount`：物理磁盘、VHD/VHDX、分区、挂载选项） | C++（`wsl.exe` 的 `Mount`/`Unmount`） | ✅ 用 Rust 重写（`AttachDisk` / `MountDisk` / `DetachDisk`） |
+| Windows 互操作（在 Linux 里直接执行 `.exe`：从 WSL 2 启动 Windows 进程并中继 stdin/stdout/stderr） | C++（`wsl.exe` 的 `interop.cpp`） | ✅ 用 Rust 重写（`rwsl-service::interop`：Hyper-V socket + `CreateProcessW`） |
 | 服务端 `wslservice.exe`、WSL 2 轻量虚拟机、Linux 内核、init / relay（guest 侧）、ext4 VHDX | C/C++/Rust 混合 | ❌ 仍由微软组件承担 |
 
 换句话说：**从你的命令行到 WSL 服务之间的一切都是 Rust 写的**；虚拟机、内核和发行版文件系统本身仍由已安装的 WSL 提供。`rwsl` 的定位是 WSL 的"客户端 / 前端"重写，而不是重新发明虚拟机。
@@ -41,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.3.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.4.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -111,6 +112,21 @@ rwsl --unmount
 
 `--mount` 的短选项与 `wsl.exe` 一致：`-b`（bare）、`-n`（name）、`-t`（type）、`-o`（options）、`-p`（partition）；也支持 `--name=...` 写法。挂载失败时会打印 Linux 错误码（如 `Linux error 19` = 设备不存在），退出码与 `wsl.exe` 相同。
 
+### Windows 互操作（0.4 新增）
+
+由 `rwsl` 启动的 WSL 2 会话里可以直接执行 Windows `.exe`，与 `wsl.exe` 完全等价（Linux 侧通过 `binfmt_misc` 把 PE 程序交给会话的互操作通道处理）：
+
+```powershell
+# 直接运行 Windows 程序，退出码原样透传
+rwsl -d Ubuntu-24.04 -- /mnt/c/Windows/System32/cmd.exe /c "echo hi & exit 7"   # 输出 hi，退出码 7
+
+# 管道、重定向、Linux 管道消费 Windows 输出都可用
+rwsl -d Ubuntu-24.04 -- /bin/sh -c 'printf "a\nb\n" | /mnt/c/Windows/System32/findstr.exe b'
+
+# 环境变量与 wsl.exe 相同：默认继承 Windows 环境，Linux 环境变量需通过 WSLENV 共享
+rwsl -d Ubuntu-24.04 -- /usr/bin/env WSLENV=FOO FOO=bar /mnt/c/Windows/System32/cmd.exe /c "echo %FOO%"
+```
+
 `rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--debug-shell`、`--web-download`、`--import-in-place` 等较重的管理动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
@@ -148,7 +164,7 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 `Flags` 参数是服务的 `LXSS_CREATE_INSTANCE_FLAGS_*` 位域，**不是** `wsl.exe` 客户端的 `LXSS_LAUNCH_FLAG_*`（`svccomm.cpp` 会先做转换）。`rwsl` 固定传 `ALLOW_FS_UPGRADE (0x1)`，交互式默认 shell / `--shell-type login` 时加 `SHELL_LOGIN (0x10)`（此时 Filename 必须为空）。各位的取值已在 WSL 3.0.1.0 上逐一实测确认：`0x2` = `OPEN_EXISTING`（发行版未运行时返回 `E_NOT_SET`）、`0x4` = `IGNORE_CLIENT`、`0x8` = `USE_SYSTEM_DISTRO`、`0x10` = `SHELL_LOGIN`（带 Filename 时返回 `E_INVALIDARG`）。另外调用前必须先 `WSAStartup(2.2)`，否则 RPC 在接收服务返回的 socket 句柄时会以 `WSANOTINITIALISED (0x8007276D)` 失败。
 
-- **WSL 2**：服务不返回进程句柄，而是返回 5 个 socket —— `stdin`、`stdout`、`stderr`、`control`、`interop`。`rwsl` 起线程做双向中继；`control` 通道保持打开并转发终端尺寸变化（`LxInitMessageWindowSizeChanged`，20 字节）；主线程按 `MESSAGE_HEADER` 帧读取 `interop` 通道，收到 `LxInitMessageExitStatus`（type 9）后把消息原样回发作为确认，并返回其中的退出码。
+- **WSL 2**：服务不返回进程句柄，而是返回 5 个 socket —— `stdin`、`stdout`、`stderr`、`control`、`interop`。`rwsl` 起线程做双向中继；`control` 通道保持打开并转发终端尺寸变化（`LxInitMessageWindowSizeChanged`，20 字节）；主线程按 `MESSAGE_HEADER` 帧读取 `interop` 通道，收到 `LxInitMessageExitStatus`（type 9）后把消息原样回发作为确认，并返回其中的退出码；收到 `LxInitMessageCreateProcessUtilityVm`（type 8，Windows 互操作请求）则交给后台线程处理（见第 6 节）。
 - **WSL 1**：服务返回的是 LX 进程句柄，不适用 `WaitForSingleObject`（会永久阻塞）。`rwsl` 与 `wsl.exe` 的 `LxBusClientWaitForLxProcess` 一样，对该句柄发 `DeviceIoControl(0x2200D3)`（`LXBUS_IPC_LX_PROCESS_IOCTL_WAIT_FOR_TERMINATION`，4 字节入出联合体：输入超时 `INFINITE`，输出等待状态），再按 `WIFEXITED` 规则解码退出码。
 
 ### 3. 终端（`crates/rwsl-service/src/console.rs`）
@@ -174,6 +190,18 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 - **`--resize`**：参数在 CLI 层解析为字节数（支持 `2TB`、`512MB` 等写法），服务会依次跑 `e2fsck` / `resize2fs`；要求发行版完全停止（仅 Stopped 但 VM 未关时服务返回 `0x8004030C`，与 `wsl.exe` 一致）。
 - **`--mount` / `--unmount`**：流程与 `WslClient.cpp` 的 `Mount()` / `Unmount()` 一致。`--mount` 先把磁盘附加到 WSL 2 虚拟机（`AttachDisk`，`--vhd` 用 `LXSS_ATTACH_MOUNT_FLAGS_VHD` 并把路径规范成绝对路径，否则用 `PASS_THROUGH`）；非 `--bare` 时再对同一路径调 `MountDisk(Disk, Flags, PartitionIndex, Name, Type, Options)`，服务返回的 `MountName`（`CoTaskMem` 字符串）就是 `/mnt/wsl/` 下的目录名。`--vhd` 时若错误为"已附加"（`0x80040312` / `0x80040318`）会忽略并继续挂载其它分区，与 `wsl.exe` 一致。`--unmount` 调 `DetachDisk`，遇到 `ERROR_FILE_NOT_FOUND`（`0x80070002`）会用绝对路径重试一次；`Result` 非 0 时按负的 Linux errno 打印失败信息。
 
+### 6. Windows 互操作（`crates/rwsl-service/src/interop.rs`）
+
+在 WSL 2 里执行 `.exe` 时，guest 的 `binfmt_misc`（`src/linux/init/binfmt.cpp`）会打开一个 vsock 监听端口，并通过会话的 interop 通道发来 `LxInitMessageCreateProcessUtilityVm`（type 8）消息。`rwsl` 的实现在语义上对应 `src/windows/common/interop.cpp` 的 `CreateProcessVmMode`：
+
+1. **解析消息**：`MESSAGE_HEADER`(16) + `Port`(4) + `LX_INIT_CREATE_NT_PROCESS_COMMON`；注意 `FilenameOffset` 等偏移是相对 `Common` 起始位置（而不是相对消息头或 `Buffer`）的，字符串区从 `Common.Buffer`（`Common` 偏移 25）开始。取到 UTF-8 的 Windows 程序路径、工作目录、参数列表（`CommandLineCount` 个 NUL 分隔串）和环境变量增量（`K=V\0…\0\0`）。
+2. **连接 4 条 Hyper-V socket**：`WSASocketW(AF_HYPERV, SOCK_STREAM, HV_PROTOCOL_RAW)` → 绑定通配地址 → 连接到 `VmId = CreateLxProcess 返回的 InstanceId`、`ServiceId = HV_GUID_VSOCK_TEMPLATE` 且 `Data1 = Port`，依次是 stdin、stdout、stderr、control 四条连接。
+3. **中继**：用匿名管道作子进程的标准句柄，三个线程在管道与 socket 之间搬运数据；Windows 输出写完即 `shutdown(SD_SEND)`，保证 Linux 侧管道能读到 EOF。
+4. **创建进程**：命令行按 MS C 运行时规则加引号；环境块沿用 `BuildEnvironment` 的做法（当前 Windows 环境为底，叠加 Linux 传来的增量，大小写不敏感，空值表示删除，按大写键排序）；`CreateProcessW(..., CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW)`。失败时把 `ERROR_FILE_NOT_FOUND` / `ERROR_ELEVATION_REQUIRED` / 其它映射成 `-ENOENT` / `-EACCES` / `-EINVAL` 填进响应。
+5. **响应与退出码**：在 control socket 上发送 `LX_INIT_CREATE_PROCESS_RESPONSE`（40 字节，含 GUI 子系统标志——通过读取 PE 头的 `Subsystem` 字段判断），等子进程退出（`WaitForSingleObject` + `GetExitCodeProcess`）后发送 `LX_INIT_PROCESS_EXIT_STATUS`（20 字节）。主线程继续等待 Linux 进程的退出状态；Linux 进程的退出码就是 Windows 进程的退出码。
+
+交互式终端下 guest 会置 `CreatePseudoconsole = true` 并期待宿主用 ConPTY 接管；`rwsl` 目前统一走管道中继（`CREATE_NO_WINDOW`），非交互命令、管道和重定向完全正常，但全屏交互式控制台程序（如交互式 `cmd.exe` 窗口）不会进入 ConPTY 模式。
+
 ## 工程结构
 
 ```
@@ -181,7 +209,7 @@ rwsl/
 ├── Cargo.toml                 # workspace（release: LTO、strip、opt-level="s"、panic=abort）
 ├── crates/
 │   ├── rwsl-core/             # 跨平台：wslpath / guid / distro / config / size
-│   ├── rwsl-service/          # Windows：COM 客户端、注册表、控制台、进程启动与中继、发行版管理（transfer.rs）
+│   ├── rwsl-service/          # Windows：COM 客户端、注册表、控制台、进程启动与中继、发行版管理（transfer.rs）、Windows 互操作（interop.rs）
 │   └── rwsl-cli/              # 两个可执行文件：rwsl 与 rwslpath（手写参数解析）
 └── .github/workflows/         # ci.yml（测试 + clippy + 构建）与 release.yml（打 tag 自动发版）
 ```
@@ -189,7 +217,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # rwsl-core + rwsl-cli 共 45 个单元测试
+cargo test --workspace          # 共 49 个单元测试（Linux 上跑 core + cli 共 45 个；Windows 上另含 service 的 4 个互操作消息解析/格式化测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -200,11 +228,12 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 尚未实现：`--install` / `--update` / `--debug-shell` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd` / `--import-in-place`；
 - `--export --vhd` 与 `--import --vhd` 的代码路径已按 IDL 实现，但在本机测试用小型发行版上，服务端和真实 `wsl.exe --vhd` 一样返回 `WSL_E_EXPORT_FAILED`（疑似依赖该发行版支持 VHD 导出），因此 VHD 路径未在真机成功验证；
-- WSL 2 的 Windows 互操作（在 Linux 里执行 `.exe`，`LxInitMessageCreateProcessUtilityVm`）未实现，收到该消息时忽略；
+- Windows 互操作的交互式终端路径（`CreatePseudoconsole = true`）目前没有实现 ConPTY 窗口，统一走管道中继；非交互命令、管道、重定向和退出码不受影响；
 - `ILxssUserSession` 是微软的内部接口，跨 WSL 版本可能变化；本项目按 WSL 3.x（MSI / Store 版）的 IDL 实现，服务端仍是已安装的 WSL，因此只应与它自带的客户端版本配套使用；
 - 已在 Windows 11 25H2（build 26200）+ WSL 3.0.1.0 上对照 `wsl.exe` 与 `wslpath` 真机验证：`-l` / `-l -v` / `-l --running` / `-l -q`（含中文系统下的标题、默认项后缀与英文状态列）、停止状态的发行版首次启动、stdin 管道、stdout/stderr 分离、退出码透传、`--cd` Windows 路径、`-u root` / 不存在的用户报错、`-t` / `--shutdown`、`rwslpath -a -u` / `-w`；
 - 0.2.0 新增管理动词在同一环境真机验证：用自制的 ~4 MB 精简 rootfs 导入两个发行版，`--export` 的 tar 与 `wsl.exe --export` 结果 SHA-256 完全一致（75 个条目逐条一致）；`--export` 到 stdout 管道、`--import` 从 stdin 管道、`--format tar.gz` 导出并导入、`--set-version` 1↔2 往返（WSL 1 下进程正常退出且退出码正确透传）、`--set-default-user`（成功与不存在用户报错）、`--move`（注册表 BasePath 更新且可运行）、`--resize 2TB`、`--compact`、`--set-sparse true/false`（含 `--allow-unsafe` 与共享冲突、非稀疏盘拒绝等与 `wsl.exe` 一致的错误码）全部通过；WSL 1 下原 `WaitForSingleObject` 挂起问题改用 lxbus IOCTL 后修复。其他 WSL 版本未测试。
 - 0.3.0 新增的 `--mount` / `--unmount` 在同一环境真机验证：用一个带 ext4 的 96 MB VHDX 测试，`rwsl --mount <vhdx> --vhd` 成功挂载为 `/mnt/wsl/DWSLrwslmounttestvhdx`（挂载名与 `wsl.exe` 完全一致），在 Ubuntu 内可读写该分区内容；`--name`、`--options ro`（`/proc/mounts` 显示 `ro`，写入被拒）、`--partition 0`、`--bare`（仅附加为块设备，不产生挂载点）、相对路径自动转绝对路径全部通过；`--partition 1`（ENOENT → `Linux error 2`）、`--type bogus`（ENODEV → `Linux error 19`）的退出码与错误号与 `wsl.exe` 一致；`--unmount <vhdx>`（含相对路径与 `ERROR_FILE_NOT_FOUND` 重试）与 `--unmount`（全部卸载）均成功，挂载目录被移除；不存在文件、非管理员挂载 `\\.\PhysicalDrive99`（`0x80040315`）的报错与 `wsl.exe` 对应。物理磁盘的真实挂载（非 VHD）因需要管理员权限未在本机验证。
+- 0.4.0 新增的 Windows 互操作在同一环境真机验证（全部经 `rwsl -d Ubuntu-24.04 -- …` 触发 guest 的 `binfmt_misc`）：`cmd.exe /c "echo interop-ok & exit 7"` 输出 `interop-ok` 且退出码 7 透传；退出码 0 / 5 / 42 / 255 全部原样返回；stdout 与 stderr 分离正确；Linux 管道向 `findstr.exe` 提供 stdin 正常；`cmd.exe /c "dir C:\Windows\System32"` 经 `rwsl` 进入 Linux 管道得到 4976 行并正常 EOF；`WSLENV=FOO FOO=bar` 共享给 `cmd.exe` 输出 `FOO=bar`（未设 `WSLENV` 时不共享，与 `wsl.exe` 一致）；工作目录转换为 Windows 路径 `D:\DoubaoData\chats\2026-12-19\new-chat-5`；中文参数的输出码页表现与 `wsl.exe` 相同。
 
 ## 许可
 

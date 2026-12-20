@@ -18,6 +18,7 @@ pub type DWORD = u32;
 pub type ULONG = u32;
 pub type LPCWSTR = *const u16;
 pub type LPWSTR = *mut u16;
+pub type SOCKET = usize;
 
 pub const S_OK: HRESULT = 0;
 
@@ -72,6 +73,22 @@ pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 pub const FILE_TYPE_PIPE: u32 = 3;
 pub const ERROR_FILE_NOT_FOUND: u32 = 2;
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
+pub const ERROR_ELEVATION_REQUIRED: u32 = 740;
+
+// Process creation (Windows interop from inside WSL 2)
+pub const HANDLE_FLAG_INHERIT: u32 = 0x1;
+pub const STARTF_USESTDHANDLES: u32 = 0x100;
+pub const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+// AF_HYPERV / Hyper-V sockets (hvsocket.h)
+pub const AF_HYPERV: i32 = 34;
+pub const SOCK_STREAM: i32 = 1;
+pub const HV_PROTOCOL_RAW: i32 = 1;
+pub const WSA_FLAG_OVERLAPPED: u32 = 0x01;
+pub const SD_SEND: i32 = 1;
+pub const WSAECONNRESET: i32 = 10054;
+pub const WSAESHUTDOWN: i32 = 10058;
 
 // Console modes
 pub const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
@@ -130,6 +147,50 @@ pub struct CONSOLE_SCREEN_BUFFER_INFO {
     pub wAttributes: u16,
     pub srWindow: SMALL_RECT,
     pub dwMaximumWindowSize: COORD,
+}
+
+/// `SOCKADDR_HV` from `hvsocket.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SOCKADDR_HV {
+    pub Family: u16,
+    pub Reserved: u16,
+    pub VmId: Guid,
+    pub ServiceId: Guid,
+}
+
+/// `STARTUPINFOW` from `processthreadsapi.h`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct STARTUPINFOW {
+    pub cb: u32,
+    pub lpReserved: LPWSTR,
+    pub lpDesktop: LPWSTR,
+    pub lpTitle: LPWSTR,
+    pub dwX: u32,
+    pub dwY: u32,
+    pub dwXSize: u32,
+    pub dwYSize: u32,
+    pub dwXCountChars: u32,
+    pub dwYCountChars: u32,
+    pub dwFillAttribute: u32,
+    pub dwFlags: u32,
+    pub wShowWindow: u16,
+    pub cbReserved2: u16,
+    pub lpReserved2: *mut u8,
+    pub hStdInput: HANDLE,
+    pub hStdOutput: HANDLE,
+    pub hStdError: HANDLE,
+}
+
+/// `PROCESS_INFORMATION` from `processthreadsapi.h`.
+#[repr(C)]
+#[derive(Debug, Default)]
+pub struct PROCESS_INFORMATION {
+    pub hProcess: HANDLE,
+    pub hThread: HANDLE,
+    pub dwProcessId: u32,
+    pub dwThreadId: u32,
 }
 
 // ---------------------------------------------------------------------------
@@ -261,6 +322,19 @@ extern "system" {
         lpBytesReturned: *mut u32,
         lpOverlapped: *mut c_void,
     ) -> BOOL;
+    pub fn SetHandleInformation(hObject: HANDLE, dwMask: u32, dwFlags: u32) -> BOOL;
+    pub fn CreateProcessW(
+        lpApplicationName: LPCWSTR,
+        lpCommandLine: LPWSTR,
+        lpProcessAttributes: *mut c_void,
+        lpThreadAttributes: *mut c_void,
+        bInheritHandles: BOOL,
+        dwCreationFlags: u32,
+        lpEnvironment: *mut c_void,
+        lpCurrentDirectory: LPCWSTR,
+        lpStartupInfo: *mut STARTUPINFOW,
+        lpProcessInformation: *mut PROCESS_INFORMATION,
+    ) -> BOOL;
 }
 
 // ---------------------------------------------------------------------------
@@ -352,4 +426,19 @@ pub struct VS_FIXEDFILEINFO {
 extern "system" {
     pub fn WSAStartup(wVersionRequested: u16, lpWSAData: *mut c_void) -> i32;
     pub fn WSACleanup() -> i32;
+    pub fn WSASocketW(
+        af: i32,
+        s_type: i32,
+        protocol: i32,
+        lpProtocolInfo: *mut c_void,
+        g: u32,
+        dwFlags: u32,
+    ) -> SOCKET;
+    pub fn bind(s: SOCKET, name: *const c_void, namelen: i32) -> i32;
+    pub fn connect(s: SOCKET, name: *const c_void, namelen: i32) -> i32;
+    pub fn send(s: SOCKET, buf: *const i8, len: i32, flags: i32) -> i32;
+    pub fn recv(s: SOCKET, buf: *mut i8, len: i32, flags: i32) -> i32;
+    pub fn closesocket(s: SOCKET) -> i32;
+    pub fn shutdown(s: SOCKET, how: i32) -> i32;
+    pub fn WSAGetLastError() -> i32;
 }
