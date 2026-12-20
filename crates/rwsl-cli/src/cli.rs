@@ -4,13 +4,15 @@
 //! ```text
 //! rwsl [options] [command]
 //!   -d, --distribution <name>   run in the given distribution
+//!   --distribution-id <guid>    run in the distribution with this GUID
+//!   --system                    run in the WSLg system distribution
 //!   -u, --user <name>           run as the given user
 //!   --cd <dir>                  working directory (Windows or Linux path)
 //!   -e, --exec <cmd...>         execute the rest of the command line directly
 //!   --shell-type <type>         none | standard | login | noprofile
 //!   -s, --set-default <name>    set the default distribution
 //!   -t, --terminate <name>      terminate the distribution
-//!   --shutdown                  shut down all distributions
+//!   --shutdown [--force]        shut down all distributions
 //!   -l, --list [--all] [--running] [-q|--quiet] [-v|--verbose]
 //!   --status                    show default distribution / version
 //!   --version                   show version information
@@ -18,6 +20,7 @@
 //!   --unregister <name>         unregister (delete) a distribution
 //!   --export <distro> <file> [--vhd|--format tar|tar.gz|tar.xz|vhd]
 //!   --import <distro> <location> <file> [--version <1|2>] [--vhd]
+//!   --import-in-place <distro> <vhd-file>
 //!   --set-version <distro> <1|2>
 //!   --manage <distro> --set-sparse <true|false> [--allow-unsafe]
 //!                     | --move <dir> | --set-default-user <user>
@@ -66,6 +69,13 @@ pub struct SetVersionOptions {
     pub version: u32,
 }
 
+/// Parsed `rwsl --import-in-place <Distro> <VhdFile>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportInPlaceOptions {
+    pub distro: String,
+    pub file: String,
+}
+
 /// The single action of a `--manage` invocation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ManageAction {
@@ -106,6 +116,11 @@ pub struct UnmountOptions {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Options {
     pub distro: Option<String>,
+    /// `--distribution-id <GUID>` (takes precedence over `-d`; unlike `-d`, a
+    /// later `--distribution-id` overwrites an earlier selector, like wsl.exe).
+    pub distro_id: Option<String>,
+    /// `--system`: run in the hidden WSLg system distribution.
+    pub system: bool,
     pub user: Option<String>,
     pub cd: Option<String>,
     pub shell_type: Option<String>,
@@ -114,6 +129,8 @@ pub struct Options {
     pub set_default: Option<String>,
     pub terminate: Option<String>,
     pub shutdown: bool,
+    /// `--force` together with `--shutdown`.
+    pub shutdown_force: bool,
     pub list: bool,
     pub list_all: bool,
     pub list_running: bool,
@@ -126,6 +143,7 @@ pub struct Options {
     pub unregister: Option<String>,
     pub export: Option<ExportOptions>,
     pub import: Option<ImportOptions>,
+    pub import_in_place: Option<ImportInPlaceOptions>,
     pub set_version: Option<SetVersionOptions>,
     pub manage: Option<ManageOptions>,
     pub mount: Option<MountOptions>,
@@ -182,7 +200,22 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 command_started = true;
                 i += 1;
             }
-            "-d" | "--distribution" => o.distro = Some(take_value(args, &mut i, tok)?),
+            "-d" | "--distribution" => {
+                let value = take_value(args, &mut i, tok)?;
+                if o.distro.is_some() || o.distro_id.is_some() {
+                    return Err(ParseError("Distribution name already set".into()));
+                }
+                o.distro = Some(value);
+            }
+            "--distribution-id" => {
+                let value = take_value(args, &mut i, tok)?;
+                o.distro_id = Some(parse_distribution_id(&value)?);
+                o.distro = None;
+            }
+            "--system" => {
+                o.system = true;
+                i += 1;
+            }
             "-u" | "--user" => o.user = Some(take_value(args, &mut i, tok)?),
             "--cd" => o.cd = Some(take_value(args, &mut i, tok)?),
             "--shell-type" => o.shell_type = Some(take_value(args, &mut i, tok)?),
@@ -190,6 +223,10 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
             "-t" | "--terminate" => o.terminate = Some(take_value(args, &mut i, tok)?),
             "--shutdown" => {
                 o.shutdown = true;
+                i += 1;
+            }
+            "--force" => {
+                o.shutdown_force = true;
                 i += 1;
             }
             "-l" | "--list" => {
@@ -234,6 +271,10 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 o.import = Some(parse_import(&args[i + 1..])?);
                 return Ok(o);
             }
+            "--import-in-place" => {
+                o.import_in_place = Some(parse_import_in_place(&args[i + 1..])?);
+                return Ok(o);
+            }
             "--set-version" => {
                 o.set_version = Some(parse_set_version(&args[i + 1..])?);
                 return Ok(o);
@@ -258,7 +299,12 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 let (flag, value) = other.split_once('=').unwrap();
                 let value = value.to_string();
                 match flag {
-                    "--distribution" => o.distro = Some(value),
+                    "--distribution" => {
+                        if o.distro.is_some() || o.distro_id.is_some() {
+                            return Err(ParseError("Distribution name already set".into()));
+                        }
+                        o.distro = Some(value);
+                    }
                     "--user" => o.user = Some(value),
                     "--cd" => o.cd = Some(value),
                     "--shell-type" => o.shell_type = Some(value),
@@ -280,7 +326,19 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
         }
     }
 
+    if o.shutdown_force && !o.shutdown {
+        return Err(ParseError("Invalid command line option: --force".into()));
+    }
+
     Ok(o)
+}
+
+/// Validates `--distribution-id`: a GUID with or without braces/hyphens.
+fn parse_distribution_id(value: &str) -> Result<String, ParseError> {
+    value
+        .parse::<rwsl_core::guid::Guid>()
+        .map(|_| value.to_string())
+        .map_err(|_| ParseError(format!("Invalid distribution ID '{value}'")))
 }
 
 fn take_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, ParseError> {
@@ -408,6 +466,19 @@ fn parse_import(args: &[String]) -> Result<ImportOptions, ParseError> {
     let location = positionals.remove(1);
     let distro = positionals.remove(0);
     Ok(ImportOptions { distro, location, file, version, flags })
+}
+
+/// `--import-in-place <Distro> <FileName>`
+fn parse_import_in_place(args: &[String]) -> Result<ImportInPlaceOptions, ParseError> {
+    if args.len() != 2 || is_option(&args[0]) || is_option(&args[1]) {
+        return Err(ParseError(
+            "--import-in-place expects <DistributionName> <FileName>".into(),
+        ));
+    }
+    Ok(ImportInPlaceOptions {
+        distro: args[0].clone(),
+        file: args[1].clone(),
+    })
 }
 
 /// `--set-version <Distro> <Version>`
@@ -657,6 +728,57 @@ mod tests {
         assert!(p(&["--status"]).status);
         assert!(p(&["--version"]).version);
         assert!(p(&["--help"]).help);
+    }
+
+    #[test]
+    fn distribution_selectors() {
+        let o = p(&["--distribution-id", "{c5038509-52a8-4103-92b5-2009af74e2ba}", "echo"]);
+        assert_eq!(o.distro_id.as_deref(), Some("{c5038509-52a8-4103-92b5-2009af74e2ba}"));
+        assert!(o.distro.is_none());
+        let o = p(&["--distribution-id", "c5038509-52a8410392b52009af74e2ba", "-u", "root", "id"]);
+        assert_eq!(o.distro_id.as_deref(), Some("c5038509-52a8410392b52009af74e2ba"));
+        assert_eq!(o.user.as_deref(), Some("root"));
+        // A later --distribution-id overwrites -d, like wsl.exe.
+        let o = p(&["-d", "kali-linux", "--distribution-id", "{c5038509-52a8-4103-92b5-2009af74e2ba}", "ls"]);
+        assert_eq!(o.distro_id.as_deref(), Some("{c5038509-52a8-4103-92b5-2009af74e2ba}"));
+        assert!(o.distro.is_none());
+        // -d after any distribution selector is rejected ("already set").
+        assert!(
+            parse(&["--distribution-id".into(), "{c5038509-52a8-4103-92b5-2009af74e2ba}".into(), "-d".into(), "kali-linux".into()])
+                .is_err()
+        );
+        assert!(parse(&["-d".into(), "Ubuntu".into(), "-d".into(), "kali-linux".into()]).is_err());
+        // --distribution-id=... is not accepted, matching wsl.exe.
+        assert!(parse(&["--distribution-id={c5038509-52a8-4103-92b5-2009af74e2ba}".into()]).is_err());
+        assert!(parse(&["--distribution-id".into(), "not-a-guid".into()]).is_err());
+        assert!(parse(&["--distribution-id".into()]).is_err());
+    }
+
+    #[test]
+    fn system_flag_and_shutdown_force() {
+        let o = p(&["--system", "-u", "root", "--", "id"]);
+        assert!(o.system);
+        assert_eq!(o.user.as_deref(), Some("root"));
+        assert_eq!(o.command, vec!["id"]);
+        let o = p(&["-d", "Ubuntu-24.04", "--system", "echo", "hi"]);
+        assert!(o.system);
+        assert_eq!(o.distro.as_deref(), Some("Ubuntu-24.04"));
+
+        let o = p(&["--shutdown", "--force"]);
+        assert!(o.shutdown && o.shutdown_force);
+        let o = p(&["--force", "--shutdown"]);
+        assert!(o.shutdown && o.shutdown_force);
+        assert!(parse(&["--force".into()]).is_err());
+    }
+
+    #[test]
+    fn import_in_place_parses_two_positionals() {
+        let o = p(&["--import-in-place", "Test", "D:\\WSL\\ext4.vhdx"]).import_in_place.unwrap();
+        assert_eq!(o.distro, "Test");
+        assert_eq!(o.file, "D:\\WSL\\ext4.vhdx");
+        assert!(parse(&["--import-in-place".into(), "Test".into()]).is_err());
+        assert!(parse(&["--import-in-place".into(), "Test".into(), "a.vhdx".into(), "extra".into()]).is_err());
+        assert!(parse(&["--import-in-place".into(), "Test".into(), "--vhd".into()]).is_err());
     }
 
     #[test]

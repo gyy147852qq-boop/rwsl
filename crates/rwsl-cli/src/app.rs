@@ -3,6 +3,7 @@
 use std::process::Command;
 
 use rwsl_core::distro::DistroState;
+use rwsl_core::guid::Guid;
 use rwsl_core::wslpath::{translate, PathContext, PathMode};
 use rwsl_service::registry;
 use rwsl_service::strings::{current_directory, ui_language_is_chinese};
@@ -67,7 +68,7 @@ fn dispatch(o: &cli::Options) -> Result<i32, String> {
         return cmd_terminate(name);
     }
     if o.shutdown {
-        return cmd_shutdown();
+        return cmd_shutdown(o.shutdown_force);
     }
     if let Some(name) = &o.unregister {
         return cmd_unregister(name);
@@ -77,6 +78,9 @@ fn dispatch(o: &cli::Options) -> Result<i32, String> {
     }
     if let Some(import) = &o.import {
         return cmd_import(import);
+    }
+    if let Some(import) = &o.import_in_place {
+        return cmd_import_in_place(import);
     }
     if let Some(set_version) = &o.set_version {
         return cmd_set_version(set_version);
@@ -253,9 +257,9 @@ fn cmd_terminate(name: &str) -> Result<i32, String> {
     Ok(0)
 }
 
-fn cmd_shutdown() -> Result<i32, String> {
+fn cmd_shutdown(force: bool) -> Result<i32, String> {
     let session = connect()?;
-    session.shutdown(false).map_err(|e| e.to_string())?;
+    session.shutdown(force).map_err(|e| e.to_string())?;
     Ok(0)
 }
 
@@ -283,6 +287,17 @@ fn cmd_export(o: &cli::ExportOptions) -> Result<i32, String> {
 fn cmd_import(o: &cli::ImportOptions) -> Result<i32, String> {
     let session = connect()?;
     transfer::import(&session, &o.distro, &o.location, &o.file, o.version, o.flags)
+        .map_err(|e| e.to_string())?;
+    println!("{}", tr("Operation succeeded.", "操作成功完成。"));
+    Ok(0)
+}
+
+/// `--import-in-place <Distro> <FileName>`: registers an existing ext4
+/// VHD/VHDX file in place as a new distribution.
+fn cmd_import_in_place(o: &cli::ImportInPlaceOptions) -> Result<i32, String> {
+    let session = connect()?;
+    session
+        .import_distribution_inplace(&o.distro, &o.file)
         .map_err(|e| e.to_string())?;
     println!("{}", tr("Operation succeeded.", "操作成功完成。"));
     Ok(0)
@@ -434,9 +449,14 @@ fn cmd_unmount(o: &cli::UnmountOptions) -> Result<i32, String> {
 
 fn cmd_run(o: &cli::Options) -> Result<i32, String> {
     let session = connect()?;
-    let distro = match &o.distro {
-        Some(name) => Some(session.get_distribution_id(name).map_err(|e| e.to_string())?),
-        None => None,
+    let distro = if let Some(id) = &o.distro_id {
+        // Validated by the parser; parse again to get the in-memory layout.
+        Some(id.parse::<Guid>().map_err(|_| format!("Invalid distribution ID '{id}'"))?)
+    } else {
+        match &o.distro {
+            Some(name) => Some(session.get_distribution_id(name).map_err(|e| e.to_string())?),
+            None => None,
+        }
     };
 
     let linux_cwd = match &o.cd {
@@ -452,6 +472,7 @@ fn cmd_run(o: &cli::Options) -> Result<i32, String> {
         user: o.user.clone(),
         linux_cwd,
         shell_login,
+        system: o.system,
     };
     launch(&request).map_err(|e| e.to_string())
 }
@@ -519,6 +540,8 @@ fn print_help() {
 
 选项:
   -d, --distribution <名称>   在指定发行版中运行
+      --distribution-id <GUID>    在具有指定发行版 ID 的发行版中运行
+      --system                在 WSLg 系统发行版中运行（默认 shell 或指定命令）
   -u, --user <用户>           以指定用户身份运行
       --cd <目录>             设置工作目录（Windows 路径或 Linux 路径）
   -e, --exec <命令...>        直接执行其后的命令行（不经过默认外壳）
@@ -526,6 +549,7 @@ fn print_help() {
   -s, --set-default <名称>    将发行版设为默认
   -t, --terminate <名称>      终止指定发行版
       --shutdown              关闭所有正在运行的发行版（相当于关闭 WSL 虚拟机）
+          --force             与 --shutdown 一起使用：强制终止正在运行的交互进程
   -l, --list                  列出已安装的发行版
       --all                   列出全部发行版（配合 --list）
       --running               只列出正在运行的发行版（配合 --list）
@@ -539,6 +563,7 @@ fn print_help() {
           [--format tar|tar.gz|tar.xz|vhd] [--vhd]
       --import <名称> <安装目录> <文件名>  导入为新发行版（文件名用 - 表示从标准输入读取）
           [--version <1|2>] [--vhd]
+      --import-in-place <名称> <文件名>  将现有 ext4 VHD/VHDX 文件就地导入为新发行版
       --set-version <名称> <1|2>  在 WSL 1 与 WSL 2 之间转换发行版
       --manage <名称> [操作]      管理发行版:
           --set-sparse <true|false> [--allow-unsafe]  设置稀疏 VHD
@@ -570,6 +595,8 @@ or run the given command.
 
 Options:
   -d, --distribution <name>   run in the given distribution
+      --distribution-id <GUID>    run in the distribution with this ID
+      --system                run in the WSLg system distribution (shell or command)
   -u, --user <name>           run as the given user
       --cd <dir>              working directory (Windows or Linux path)
   -e, --exec <command...>     execute the following command line directly
@@ -577,6 +604,7 @@ Options:
   -s, --set-default <name>    set the default distribution
   -t, --terminate <name>      terminate the distribution
       --shutdown              shut down all running distributions (the WSL VM)
+          --force             with --shutdown: forcibly terminate running interactive processes
   -l, --list                  list installed distributions
       --all                   list all distributions (with --list)
       --running               list running distributions only (with --list)
@@ -590,6 +618,7 @@ Options:
           [--format tar|tar.gz|tar.xz|vhd] [--vhd]
       --import <name> <location> <file>  import a new distribution ('-' = stdin)
           [--version <1|2>] [--vhd]
+      --import-in-place <name> <file>  import an existing ext4 VHD/VHDX file in place
       --set-version <name> <1|2>  convert a distribution between WSL 1 and WSL 2
       --manage <name> <action>    manage a distribution:
           --set-sparse <true|false> [--allow-unsafe]  set sparse VHD mode

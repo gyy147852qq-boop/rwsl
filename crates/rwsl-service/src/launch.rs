@@ -52,6 +52,9 @@ const LXSS_HANDLE_USE_CONSOLE: u32 = 0;
 /// filename is given and `-bash` (login shell) when none is.
 const CREATE_INSTANCE_ALLOW_FS_UPGRADE: u32 = 0x1;
 const CREATE_INSTANCE_SHELL_LOGIN: u32 = 0x10;
+/// `LXSS_CREATE_INSTANCE_FLAGS_USE_SYSTEM_DISTRO`: run inside the hidden WSLg
+/// system distribution (`wsl --system`) regardless of the target GUID.
+const CREATE_INSTANCE_USE_SYSTEM_DISTRO: u32 = 0x8;
 
 /// `LX_MESSAGE_TYPE` values from `src/shared/inc/lxinitshared.h`.
 const LX_INIT_MESSAGE_CREATE_PROCESS_UTILITY_VM: u32 = 8;
@@ -78,6 +81,9 @@ pub struct LaunchRequest {
     pub linux_cwd: Option<String>,
     /// Start the default shell as a login shell (`--shell-type login`).
     pub shell_login: bool,
+    /// Run in the hidden WSLg system distribution (`--system`). Overrides the
+    /// target distribution, like `wsl.exe --system`.
+    pub system: bool,
 }
 
 /// Runs the request and returns the process exit code.
@@ -119,6 +125,9 @@ pub fn launch(req: &LaunchRequest) -> Result<i32, Error> {
     let mut flags = CREATE_INSTANCE_ALLOW_FS_UPGRADE;
     if req.shell_login {
         flags |= CREATE_INSTANCE_SHELL_LOGIN;
+    }
+    if req.system {
+        flags |= CREATE_INSTANCE_USE_SYSTEM_DISTRO;
     }
 
     // When no command is given wsl.exe first calls CreateInstance so that a

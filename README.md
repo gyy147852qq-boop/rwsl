@@ -10,7 +10,7 @@
 ```
 rwsl (Rust)  ──COM/ILxssUserSession──▶  wslservice.exe ──▶  WSL 2 虚拟机 / WSL 1 进程
    │
-   ├─ rwsl      命令行：-d / -u / --cd / -e / -l / -v / -t / --shutdown / --status / --version / --export / --import / --set-version / --manage / --mount / --unmount …
+   ├─ rwsl      命令行：-d / --distribution-id / --system / -u / --cd / -e / -l / -v / -t / --shutdown / --status / --version / --export / --import / --import-in-place / --set-version / --manage / --mount / --unmount …
    ├─ rwslpath  wslpath 的重实现（-a / -u / -w / -m）
    └─ .wslconfig / /etc/wsl.conf 的解析器（rwsl-core）
 ```
@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.5.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.6.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -54,13 +54,16 @@ rwsl -d Ubuntu-24.04 -- uname -a  # 在指定发行版里执行命令
 rwsl -d Ubuntu-24.04 -u root -e ls -la /root    # -e：直接执行，不经过默认 shell
 rwsl -d Ubuntu-24.04 --cd /tmp -- ls            # 指定 Linux 工作目录
 rwsl -d Ubuntu-24.04 --cd D:\WSL\Distro -- ls   # Windows 路径会被自动转换
+rwsl --distribution-id "{c5038509-52a8-4103-92b5-2009af74e2ba}" -- uname -a  # 按发行版 GUID 选择（带不带花括号/连字符均可）
+rwsl --system -- sh -c 'id -un'   # 在 WSLg 系统发行版里执行命令（默认用户 wslg；可搭配 -u root）
 rwsl -l                           # 列出全部发行版（标题行 + 名称，默认项带 (默认值)）
 rwsl -l -v                        # 表格：* 默认，英文状态（Running/Stopped），WSL 版本
 rwsl -l --running -q              # 只列正在运行的，只输出名字
 rwsl --status                     # 默认发行版 / 默认版本
-rwsl --version                    # rwsl 自身版本 + 已安装 WSL 版本 / 内核版本 / Windows 版本
+rwsl --version                    # rwsl 自身版本 + 已安装 WSL 版本 + Windows 版本
 rwsl -t Ubuntu-24.04              # 终止发行版
 rwsl --shutdown                   # 关闭 WSL 虚拟机
+rwsl --shutdown --force           # 强制终止交互进程后再关闭 WSL 虚拟机
 rwsl -s kali-linux                # 设置默认发行版
 rwsl --set-default-version 2      # 新发行版的默认 WSL 版本
 rwsl --unregister Ubuntu-24.04    # 注销（删除）发行版
@@ -74,6 +77,7 @@ rwsl --export Ubuntu-24.04 D:\backup\ubuntu.tar
 rwsl --export Ubuntu-24.04 D:\backup\ubuntu.tar.gz --format tar.gz
 rwsl --import MyUbuntu D:\WSL\MyUbuntu D:\backup\ubuntu.tar --version 2
 rwsl --import MyUbuntu D:\WSL\MyUbuntu - --version 2 < D:\backup\ubuntu.tar
+rwsl --import-in-place MyUbuntu D:\WSL\MyUbuntu\ext4.vhdx   # 就地导入已有 ext4 VHDX（不复制磁盘）
 
 rwsl --set-version Ubuntu-24.04 1        # WSL 2 → WSL 1，反向同理
 
@@ -136,7 +140,14 @@ rwsl -d Ubuntu-24.04 -- /usr/bin/env WSLENV=FOO FOO=bar /mnt/c/Windows/System32/
 rwsl -d Ubuntu-24.04 -- python3 -c "import pty,os; os.execvp('/mnt/c/Windows/System32/cmd.exe', ['cmd.exe','/c','echo hi & exit 5'])"
 ```
 
-`rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--debug-shell`、`--web-download`、`--import-in-place` 等较重的管理动词暂未实现，会明确提示改用系统 `wsl.exe`。
+### 启动选择与强制关机（0.6 新增）
+
+- `--distribution-id <GUID>`：直接按发行版 GUID 启动，不经过名称查询；接受 `{...}`、无花括号或 32 位十六进制写法。与 `wsl.exe` 的解析细节一致：`--distribution-id` 可以覆盖之前出现的 `-d`（后者会被清空），而已经选过发行版后再写 `-d` 会报 `Distribution name already set`；格式不合法的 GUID 在解析阶段报错；不存在的 GUID 由服务返回 `0x80040302`（distribution not found）。
+- `--system`：在 WSLg 的隐藏系统发行版里运行默认 shell 或指定命令——`CreateLxProcess` 的 `Flags` 置 `LXSS_CREATE_INSTANCE_FLAGS_USE_SYSTEM_DISTRO (0x8)`，目标 GUID 仍照常由 `-d` / `--distribution-id` 解析并可同时传入（与 `wsl.exe` 一致，`--system` 生效时优先进入系统发行版）。默认用户是 `wslg`，可用 `-u root` 切到 root。
+- `--shutdown --force`：把 `force` 透传给 COM `Shutdown(BOOL)`，强制结束仍在运行的交互进程后关闭 WSL 虚拟机；`--force` 单独出现会被当作无效选项拒绝。
+- `--import-in-place <名称> <VHDX 文件>`：调用 vtable 槽位 24 `ImportDistributionInplace(name, vhdPath)`，把已有 ext4 VHD/VHDX 原地注册为新发行版（不复制磁盘），成功时打印 `Operation succeeded.` / `操作成功完成。`。
+
+`rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--debug-shell`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
 
@@ -171,7 +182,7 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 `CreateLxProcess` 的参数与 `wsl.exe` 相同：UTF-8 的 argv、UTF-16 的工作目录与环境块、`%PATH%` 展开、标准句柄类型（控制台句柄 → `LxssHandleConsole`，管道/文件 → `LxssHandleInput` / `LxssHandleOutput` + 句柄值）。
 
-`Flags` 参数是服务的 `LXSS_CREATE_INSTANCE_FLAGS_*` 位域，**不是** `wsl.exe` 客户端的 `LXSS_LAUNCH_FLAG_*`（`svccomm.cpp` 会先做转换）。`rwsl` 固定传 `ALLOW_FS_UPGRADE (0x1)`，交互式默认 shell / `--shell-type login` 时加 `SHELL_LOGIN (0x10)`（此时 Filename 必须为空）。各位的取值已在 WSL 3.0.1.0 上逐一实测确认：`0x2` = `OPEN_EXISTING`（发行版未运行时返回 `E_NOT_SET`）、`0x4` = `IGNORE_CLIENT`、`0x8` = `USE_SYSTEM_DISTRO`、`0x10` = `SHELL_LOGIN`（带 Filename 时返回 `E_INVALIDARG`）。另外调用前必须先 `WSAStartup(2.2)`，否则 RPC 在接收服务返回的 socket 句柄时会以 `WSANOTINITIALISED (0x8007276D)` 失败。
+`Flags` 参数是服务的 `LXSS_CREATE_INSTANCE_FLAGS_*` 位域，**不是** `wsl.exe` 客户端的 `LXSS_LAUNCH_FLAG_*`（`svccomm.cpp` 会先做转换）。`rwsl` 固定传 `ALLOW_FS_UPGRADE (0x1)`，交互式默认 shell / `--shell-type login` 时加 `SHELL_LOGIN (0x10)`（此时 Filename 必须为空），`--system` 时加 `USE_SYSTEM_DISTRO (0x8)`。各位的取值已在 WSL 3.0.1.0 上逐一实测确认：`0x2` = `OPEN_EXISTING`（发行版未运行时返回 `E_NOT_SET`）、`0x4` = `IGNORE_CLIENT`、`0x8` = `USE_SYSTEM_DISTRO`、`0x10` = `SHELL_LOGIN`（带 Filename 时返回 `E_INVALIDARG`）。另外调用前必须先 `WSAStartup(2.2)`，否则 RPC 在接收服务返回的 socket 句柄时会以 `WSANOTINITIALISED (0x8007276D)` 失败。
 
 - **WSL 2**：服务不返回进程句柄，而是返回 5 个 socket —— `stdin`、`stdout`、`stderr`、`control`、`interop`。`rwsl` 起线程做双向中继；`control` 通道保持打开并转发终端尺寸变化（`LxInitMessageWindowSizeChanged`，20 字节）；主线程按 `MESSAGE_HEADER` 帧读取 `interop` 通道，收到 `LxInitMessageExitStatus`（type 9）后把消息原样回发作为确认，并返回其中的退出码；收到 `LxInitMessageCreateProcessUtilityVm`（type 8，Windows 互操作请求）则交给后台线程处理（见第 6 节）。
 - **WSL 1**：服务返回的是 LX 进程句柄，不适用 `WaitForSingleObject`（会永久阻塞）。`rwsl` 与 `wsl.exe` 的 `LxBusClientWaitForLxProcess` 一样，对该句柄发 `DeviceIoControl(0x2200D3)`（`LXBUS_IPC_LX_PROCESS_IOCTL_WAIT_FOR_TERMINATION`，4 字节入出联合体：输入超时 `INFINITE`，输出等待状态），再按 `WIFEXITED` 规则解码退出码。
@@ -190,7 +201,7 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 ### 5. 发行版管理（`crates/rwsl-service/src/transfer.rs`）
 
-`ILxssUserSession` 的其余 vtable 槽位对应 WSL 的管理能力：`SetVersion`(17)、`ExportDistribution`(18) / `ExportDistributionPipe`(19)、`AttachDisk`(20)、`DetachDisk`(21)、`MountDisk`(22)、`MoveDistribution`(25)、`CompactDistribution`(26)、`ResizeDistribution`(12)、`SetSparse`(14)、`RegisterDistributionPipe`(5)。
+`ILxssUserSession` 的其余 vtable 槽位对应 WSL 的管理能力：`SetVersion`(17)、`ExportDistribution`(18) / `ExportDistributionPipe`(19)、`AttachDisk`(20)、`DetachDisk`(21)、`MountDisk`(22)、`Shutdown`(23)、`ImportDistributionInplace`(24)、`MoveDistribution`(25)、`CompactDistribution`(26)、`ResizeDistribution`(12)、`SetSparse`(14)、`RegisterDistributionPipe`(5)。
 
 - **导出 / 导入**：`ExportDistribution` / `ImportDistribution` 需要传入一个**真实文件句柄**（或管道句柄），服务直接往里面写 tar/VHD 流，因此 `--export` 先创建目标文件或用 `GetStdHandle` 拿 stdout 管道，`--import ... -` 从 stdin 管道读；gzip / xz 压缩由服务端按 flags（`EXPORT_FLAG_GZIP=2`、`XZIP=4`）完成。
 - **stderr 中继**：`resize` / `compact` / `export` 等长操作会由服务往 stderr 句柄写进度（如 `e2fsck`、`resize2fs` 输出）。`rwsl` 用 `CreatePipe` 造一条匿名管道，把写端作为 `system_handle` 传给服务，后台线程把读端内容实时转发到本进程 stderr，调用结束后关闭写端并 join 线程。
@@ -198,6 +209,7 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 - **`--set-sparse`**：非稀疏磁盘上设 `true` 会被服务以 `0x80070057` 拒绝（与 `wsl.exe` 相同），`--allow-unsafe` 对应 `allow_unsafe` 标志；改回 `false` 前必须先 `--shutdown`，否则服务报共享冲突 `0x80070020`。
 - **`--resize`**：参数在 CLI 层解析为字节数（支持 `2TB`、`512MB` 等写法），服务会依次跑 `e2fsck` / `resize2fs`；要求发行版完全停止（仅 Stopped 但 VM 未关时服务返回 `0x8004030C`，与 `wsl.exe` 一致）。
 - **`--mount` / `--unmount`**：流程与 `WslClient.cpp` 的 `Mount()` / `Unmount()` 一致。`--mount` 先把磁盘附加到 WSL 2 虚拟机（`AttachDisk`，`--vhd` 用 `LXSS_ATTACH_MOUNT_FLAGS_VHD` 并把路径规范成绝对路径，否则用 `PASS_THROUGH`）；非 `--bare` 时再对同一路径调 `MountDisk(Disk, Flags, PartitionIndex, Name, Type, Options)`，服务返回的 `MountName`（`CoTaskMem` 字符串）就是 `/mnt/wsl/` 下的目录名。`--vhd` 时若错误为"已附加"（`0x80040312` / `0x80040318`）会忽略并继续挂载其它分区，与 `wsl.exe` 一致。`--unmount` 调 `DetachDisk`，遇到 `ERROR_FILE_NOT_FOUND`（`0x80070002`）会用绝对路径重试一次；`Result` 非 0 时按负的 Linux errno 打印失败信息。
+- **`--import-in-place`**：直接调用槽位 24 的 `ImportDistributionInplace(LPCWSTR DistributionName, LPCWSTR VhdPath, LXSS_ERROR_INFO*, GUID* pDistroGuid)`（`com.rs::import_distribution_inplace`），没有文件句柄和管道要封送，参数与 `wslservice.idl` 一一对应；服务端对 VHDX 格式/路径的校验错误会原样解码返回（非 VHDX 文件 → `0x80070057` `E_INVALIDARG`，对应 `wsl.exe` 的 `Wsl/Service/RegisterDistro/E_INVALIDARG`；路径不存在 → `0x80070003`）。
 
 ### 6. Windows 互操作（`crates/rwsl-service/src/interop.rs`）
 
@@ -229,7 +241,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 59 个单元测试（Linux 上跑 core + cli 共 45 个；Windows 上另含 rwsl-service 的 14 个，其中 5 个是互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 62 个单元测试（Linux 上跑 core + cli 共 48 个；Windows 上另含 rwsl-service 的 14 个，其中 5 个是互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -238,7 +250,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## 已知限制
 
-- 尚未实现：`--install` / `--update` / `--debug-shell` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd` / `--import-in-place`；
+- 尚未实现：`--install` / `--update` / `--debug-shell` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd`；
+- `--version` 只打印 rwsl 自身版本、已安装 WSL 版本与 Windows 版本；`wsl.exe --version` 里的内核、WSLg、MSRDC、Direct3D、DXCore 版本行本版未对齐（其中多条是 `wsl.exe`/`libwsl.dll` 的编译期字符串常量）；
+- `--import-in-place` 的 COM 调用与错误路径已真机验证，但成功注册真实 ext4 VHDX 的端到端路径未在本机验证（本机现有发行版的 VHDX 为 39 GB / 61 GB，不适合复制做测试盘；未新建测试用 ext4 磁盘）；
+- `--system` 以命令模式真机验证；交互式 `--system`（无命令启动默认 shell）未单独在真实终端里验证；
 - `--export --vhd` 与 `--import --vhd` 的代码路径已按 IDL 实现，但在本机测试用小型发行版上，服务端和真实 `wsl.exe --vhd` 一样返回 `WSL_E_EXPORT_FAILED`（疑似依赖该发行版支持 VHD 导出），因此 VHD 路径未在真机成功验证；
 - Windows 互操作的 ConPTY 路径需要宿主进程能调用 `CreatePseudoConsole`：在本机用 agent 工具链启动的受限进程树里，该 API（含最小原生 C 程序和系统自带的 `wsl.exe`）一律返回 `HRESULT 0x80070006`（`ERROR_INVALID_HANDLE`），只有 `explorer.exe` 启动的普通桌面进程里才成功；`rwsl` 遇到失败会自动回退到管道中继并打印警告。ConPTY 以 `flags = 0` 创建（不带 `PSEUDOCONSOLE_INHERIT_CURSOR`，避免向无应答的 Linux tty 发光标位置查询）；全屏 TUI 程序（`vim` 等）和中文输入法交互未做真机测试；
 - `ILxssUserSession` 是微软的内部接口，跨 WSL 版本可能变化；本项目按 WSL 3.x（MSI / Store 版）的 IDL 实现，服务端仍是已安装的 WSL，因此只应与它自带的客户端版本配套使用；
@@ -247,6 +262,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.3.0 新增的 `--mount` / `--unmount` 在同一环境真机验证：用一个带 ext4 的 96 MB VHDX 测试，`rwsl --mount <vhdx> --vhd` 成功挂载为 `/mnt/wsl/DWSLrwslmounttestvhdx`（挂载名与 `wsl.exe` 完全一致），在 Ubuntu 内可读写该分区内容；`--name`、`--options ro`（`/proc/mounts` 显示 `ro`，写入被拒）、`--partition 0`、`--bare`（仅附加为块设备，不产生挂载点）、相对路径自动转绝对路径全部通过；`--partition 1`（ENOENT → `Linux error 2`）、`--type bogus`（ENODEV → `Linux error 19`）的退出码与错误号与 `wsl.exe` 一致；`--unmount <vhdx>`（含相对路径与 `ERROR_FILE_NOT_FOUND` 重试）与 `--unmount`（全部卸载）均成功，挂载目录被移除；不存在文件、非管理员挂载 `\\.\PhysicalDrive99`（`0x80040315`）的报错与 `wsl.exe` 对应。物理磁盘的真实挂载（非 VHD）因需要管理员权限未在本机验证。
 - 0.4.0 新增的 Windows 互操作在同一环境真机验证（全部经 `rwsl -d Ubuntu-24.04 -- …` 触发 guest 的 `binfmt_misc`）：`cmd.exe /c "echo interop-ok & exit 7"` 输出 `interop-ok` 且退出码 7 透传；退出码 0 / 5 / 42 / 255 全部原样返回；stdout 与 stderr 分离正确；Linux 管道向 `findstr.exe` 提供 stdin 正常；`cmd.exe /c "dir C:\Windows\System32"` 经 `rwsl` 进入 Linux 管道得到 4976 行并正常 EOF；`WSLENV=FOO FOO=bar` 共享给 `cmd.exe` 输出 `FOO=bar`（未设 `WSLENV` 时不共享，与 `wsl.exe` 一致）；工作目录转换为 Windows 路径 `D:\DoubaoData\chats\2026-12-19\new-chat-5`；中文参数的输出码页表现与 `wsl.exe` 相同。
 - 0.5.0 新增的 ConPTY 路径在同一环境真机验证。由于 agent 进程树里 `CreatePseudoConsole` 不可用（0x80070006），真实 ConPTY 通过 `explorer.exe` 启动批处理来运行 `rwsl.exe`（普通桌面上下文），Linux 侧用 Python `pty.fork()` + `TIOCSWINSZ` 驱动：`echo`（输出 `conpty-ok`、退出码 5 透传）、`stderr`（stdout/stderr 混排）、`size`（`[Console]::WindowWidth/Height` 返回 100/30）、`resize`（运行中把 pty 从 80×24 改为 111×35，子进程读到 111x35）、`input`（1 秒后向 pty master 写 `hello\r\n`，`set /p` 读到 `got:hello`，退出码 3）五个场景全部通过；回退路径也在 agent 进程树下验证（打印 `CreatePseudoConsole failed (HRESULT 0x80070006); falling back to pipe mode` 后 `echo` 场景通过），管道模式互操作回归正常（`echo pipe-ok` + 退出码 7、stderr 输出）。排查中用一个最小 Win32 C 探针确认：当父进程 stdout 被重定向到文件时，若走 ConPTY 的子进程 `STARTUPINFO` 未设 `STARTF_USESTDHANDLES`，Windows 11 25H2 会把父进程的文件句柄复制给它；设置该标志（句柄为 NULL）后输出正确回到伪控制台。
+
+- 0.6.0 新增的 `--distribution-id` / `--system` / `--shutdown --force` / `--import-in-place` 在同一环境真机验证：`rwsl --system -- sh -c 'echo "D=$WSL_DISTRO_NAME U=$(id -un)"'` 输出 `D= U=wslg`（与 `wsl.exe --system` 一致），`rwsl --system -u root -- id -un` 输出 `root`，`rwsl -d Ubuntu-24.04 --system …` 同样进入系统发行版；`--distribution-id {c5038509-52a8-4103-92b5-2009af74e2ba}` 与无连字符写法都能在 Ubuntu-24.04 中执行命令（`D=Ubuntu-24.04 U=ubuntu`），`-d kali-linux --distribution-id …` 被覆盖为 Ubuntu，`--distribution-id … -d kali-linux` 报 `Distribution name already set`，全零 GUID 返回 `0x80040302`，非法 GUID 在解析阶段报错，`--distribution-id=…` 等号写法被拒绝；`--shutdown --force` 退出码 0，随后 `rwsl -l -v` 显示 Ubuntu-24.04 与 kali-linux 均为 Stopped，重新启动恢复正常；`--force` 单独出现报无效选项；`--import-in-place` 对不存在的文件返回 `0x80070003`、对非 VHDX 文件返回 `0x80070057`（对应 `wsl.exe` 的 `Wsl/Service/RegisterDistro/E_INVALIDARG`），缺参数在解析阶段报错；成功导入真实 ext4 VHDX 的路径未在本机验证（见已知限制）。
 
 ## 许可
 

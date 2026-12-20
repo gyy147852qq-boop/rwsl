@@ -30,9 +30,6 @@
 //!                                  20  AttachDisk
 //!                                  21  DetachDisk
 //!                                  22  MountDisk
-//!                                  20  AttachDisk
-//!                                  21  DetachDisk
-//!                                  22  MountDisk
 //!                                  23  Shutdown
 //!                                  24  ImportDistributionInplace
 //!                                  25  MoveDistribution
@@ -81,6 +78,7 @@ const IDX_ATTACH_DISK: usize = 20;
 const IDX_DETACH_DISK: usize = 21;
 const IDX_MOUNT_DISK: usize = 22;
 const IDX_SHUTDOWN: usize = 23;
+const IDX_IMPORT_DISTRIBUTION_INPLACE: usize = 24;
 const IDX_MOVE_DISTRIBUTION: usize = 25;
 const IDX_COMPACT_DISTRIBUTION: usize = 26;
 
@@ -892,6 +890,27 @@ impl UserSession {
             f(self.ptr, guid, location_w.as_ptr(), &mut err)
         };
         finish("MoveDistribution", hr, &mut err)
+    }
+
+    /// Imports an existing ext4 VHD/VHDX file in place as a new distribution
+    /// (`ImportDistributionInplace`). Returns the new distribution's GUID.
+    pub fn import_distribution_inplace(&self, name: &str, vhd_path: &str) -> Result<Guid, Error> {
+        let name_w = to_wide(name);
+        let path_w = to_wide(vhd_path);
+        let mut err = LxssErrorInfo::default();
+        let mut guid = Guid::ZERO;
+        let hr = unsafe {
+            let f: unsafe extern "system" fn(
+                *mut c_void,   // this
+                *const u16,    // DistributionName
+                *const u16,    // VhdPath
+                *mut LxssErrorInfo,
+                *mut Guid,     // pDistroGuid ([out, retval])
+            ) -> HRESULT = std::mem::transmute(self.slot(IDX_IMPORT_DISTRIBUTION_INPLACE));
+            f(self.ptr, name_w.as_ptr(), path_w.as_ptr(), &mut err, &mut guid)
+        };
+        finish("ImportDistributionInplace", hr, &mut err)?;
+        Ok(guid)
     }
 
     /// Compacts a distribution's virtual disk (`CompactDistribution`).

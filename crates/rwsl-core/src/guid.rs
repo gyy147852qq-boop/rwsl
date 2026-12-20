@@ -134,6 +134,11 @@ pub const IID_ILXSS_USER_SESSION: Guid =
 /// IID of `IClientSecurity` (needed to set the dynamic-cloaking blanket).
 pub const IID_ICLIENT_SECURITY: Guid = Guid::new(0x0000013d, 0, 0, [0xc0, 0, 0, 0, 0, 0, 0, 0x46]);
 
+/// GUID of the hidden WSL 2 system distribution (the WSLg host), from
+/// `wslservice.idl`: `WSL2_SYSTEM_DISTRO_GUID`.
+pub const WSL2_SYSTEM_DISTRO_GUID: Guid =
+    Guid::new(0x20170608, 0x0542, 0x2019, [0x07, 0x29, 0x00, 0x11, 0x20, 0x12, 0x02, 0x14]);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +186,6 @@ mod tests {
         assert_eq!(CLSID_LXSS_USER_SESSION_INBOX.to_string(), "{4f476546-b412-4579-b64c-123df331e3d6}");
         assert_eq!(IID_ILXSS_USER_SESSION.to_string(), "{38541bdc-f54f-4ceb-85d0-37f0f3d2617e}");
         assert_eq!(IID_ICLIENT_SECURITY.to_string(), "{0000013d-0000-0000-c000-000000000046}");
+        assert_eq!(WSL2_SYSTEM_DISTRO_GUID.to_string(), "{20170608-0542-2019-0729-001120120214}");
     }
 }

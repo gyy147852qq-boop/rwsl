@@ -81,6 +81,9 @@ jobs:
             - `rwsl --manage <发行版> --set-sparse|--move|--set-default-user|--resize|--compact`：发行版维护操作
             - `rwsl --mount <磁盘> [--vhd] [--bare] [--partition|-p N] [--type|-t ext4] [--options|-o ro] [--name|-n 名称]`：把物理磁盘或 VHD/VHDX 挂载进 WSL 2
             - `rwsl --unmount [磁盘]`：卸载并分离已挂载的磁盘（省略磁盘 = 全部）
+            - `rwsl --distribution-id <GUID>` / `rwsl --system`：按发行版 GUID 启动，或在 WSLg 系统发行版中运行（`CreateLxProcess` 的 `USE_SYSTEM_DISTRO` 标志）
+            - `rwsl --shutdown --force`：强制终止交互进程后关闭 WSL 虚拟机
+            - `rwsl --import-in-place <名称> <VHDX>`：调用 `ImportDistributionInplace`，就地注册已有 ext4 VHDX
             - `rwslpath -w /home`：Windows ↔ WSL 路径转换（`wslpath` 重实现）
             - 零第三方 crate 依赖，MIT 许可
 
