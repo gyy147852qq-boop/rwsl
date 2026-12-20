@@ -75,7 +75,9 @@ fn decode_manifest_bytes(data: Vec<u8>) -> Result<String, String> {
         let words: Vec<u16> = data[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
         return String::from_utf16(&words).map_err(|_| "manifest is not valid UTF-16BE".to_string());
     }
-    String::from_utf8(data).map_err(|_| "manifest is not valid UTF-8".to_string())
+    String::from_utf8(data)
+        .map(|s| s.trim_start_matches('\u{feff}').to_string())
+        .map_err(|_| "manifest is not valid UTF-8".to_string())
 }
 
 fn wininet_get(url: &str) -> Result<Vec<u8>, String> {
