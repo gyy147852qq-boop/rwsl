@@ -217,7 +217,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 49 个单元测试（Linux 上跑 core + cli 共 45 个；Windows 上另含 service 的 4 个互操作消息解析/格式化测试）
+cargo test --workspace          # 共 58 个单元测试（Linux 上跑 core + cli 共 45 个；Windows 上另含 rwsl-service 的 13 个，其中 4 个是互操作消息解析/命令行格式化/环境合并测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
