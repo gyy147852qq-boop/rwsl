@@ -7,7 +7,7 @@ use rwsl_core::guid::Guid;
 use rwsl_core::wslpath::{translate, PathContext, PathMode};
 use rwsl_service::registry;
 use rwsl_service::strings::{current_directory, ui_language_is_chinese};
-use rwsl_service::{launch, online, transfer, version, LaunchRequest, UserSession};
+use rwsl_service::{debug_shell, launch, online, transfer, version, LaunchRequest, UserSession};
 
 use crate::cli;
 
@@ -54,6 +54,9 @@ fn dispatch(o: &cli::Options) -> Result<i32, String> {
     }
     if o.status {
         return cmd_status();
+    }
+    if o.debug_shell {
+        return debug_shell::run();
     }
     if o.list {
         return cmd_list(o);
@@ -498,6 +501,15 @@ fn cmd_run(o: &cli::Options) -> Result<i32, String> {
     };
 
     let (filename, args, shell_login) = build_command(o)?;
+    if filename.as_deref() == Some("") {
+        // `rwsl -e ""`: wsl.exe reports no output and exit code 0 without
+        // starting a process (CreateLxProcess rejects an empty filename).
+        // An empty command *with* arguments is Wsl/Service/E_INVALIDARG.
+        if args.len() > 1 {
+            return Err("empty command name cannot be combined with arguments (Wsl/Service/E_INVALIDARG)".into());
+        }
+        return Ok(0);
+    }
     let request = LaunchRequest {
         distro,
         filename,
@@ -533,17 +545,17 @@ fn resolve_cd(cd: &str, session: &UserSession) -> Result<String, String> {
 }
 
 /// Decides what to send: the user's default shell (`None`), the command run
-/// through the shell (`--shell-type login|standard|noprofile`), or the argv
+/// through the shell (`--shell-type login|standard`), or the argv
 /// executed directly.
 fn build_command(o: &cli::Options) -> Result<(Option<String>, Vec<String>, bool), String> {
-    let shell_type = o.shell_type.as_deref().unwrap_or("none").to_ascii_lowercase();
-    let (use_shell, shell_login) = match shell_type.as_str() {
+    let shell_type = o.shell_type.as_deref().unwrap_or("none");
+    let (use_shell, shell_login) = match shell_type {
         "none" => (false, false),
         "login" => (true, true),
-        "standard" | "noprofile" => (true, false),
+        "standard" => (true, false),
         other => {
             return Err(format!(
-                "--shell-type: invalid value '{other}' (expected none, standard, login or noprofile)"
+                "--shell-type: invalid value '{other}' (expected none, standard or login)"
             ))
         }
     };
@@ -551,7 +563,7 @@ fn build_command(o: &cli::Options) -> Result<(Option<String>, Vec<String>, bool)
     if o.command.is_empty() {
         // Interactive session in the user's default shell. Like wsl.exe, the
         // default interactive shell is a login shell; an explicit
-        // `--shell-type standard|noprofile` keeps it non-login.
+        // `--shell-type standard` keeps it non-login.
         return Ok((None, Vec::new(), shell_login || shell_type == "none"));
     }
 
@@ -578,7 +590,7 @@ fn print_help() {
   -u, --user <用户>           以指定用户身份运行
       --cd <目录>             设置工作目录（Windows 路径或 Linux 路径）
   -e, --exec <命令...>        直接执行其后的命令行（不经过默认外壳）
-      --shell-type <类型>     外壳类型: none | standard | login | noprofile
+      --shell-type <类型>     外壳类型: none | standard | login
   -s, --set-default <名称>    将发行版设为默认
   -t, --terminate <名称>      终止指定发行版
       --shutdown              关闭所有正在运行的发行版（相当于关闭 WSL 虚拟机）
@@ -613,6 +625,7 @@ fn print_help() {
           --options <选项>, -o    额外的挂载选项
           --partition <序号>, -p  要挂载的分区序号
       --unmount [磁盘]            卸载并分离已挂载的磁盘（省略磁盘 = 全部）
+      --debug-shell           连接到 WSL 2 调试 shell（需要管理员权限）
   -h, --help                  显示此帮助
 
 示例:
@@ -635,7 +648,7 @@ Options:
   -u, --user <name>           run as the given user
       --cd <dir>              working directory (Windows or Linux path)
   -e, --exec <command...>     execute the following command line directly
-      --shell-type <type>     shell type: none | standard | login | noprofile
+      --shell-type <type>     shell type: none | standard | login
   -s, --set-default <name>    set the default distribution
   -t, --terminate <name>      terminate the distribution
       --shutdown              shut down all running distributions (the WSL VM)
@@ -670,6 +683,7 @@ Options:
           --options <opts>, -o    extra mount options
           --partition <index>, -p partition index to mount
       --unmount [disk]            unmount and detach a disk (omit disk = all)
+      --debug-shell           attach to the WSL 2 debug shell (requires administrator)
   -h, --help                  show this help
 
 Examples:

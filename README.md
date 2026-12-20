@@ -10,7 +10,7 @@
 ```
 rwsl (Rust)  ──COM/ILxssUserSession──▶  wslservice.exe ──▶  WSL 2 虚拟机 / WSL 1 进程
    │
-   ├─ rwsl      命令行：-d / --distribution-id / --system / -u / --cd / -e / -l / -l -o / -v / -t / --shutdown / --status / --version / --export / --import / --import-in-place / --set-version / --manage / --mount / --unmount …
+   ├─ rwsl      命令行：-d / --distribution-id / --system / -u / --cd / -e / -l / -l -o / -v / -t / --shutdown / --status / --version / --debug-shell / --export / --import / --import-in-place / --set-version / --manage / --mount / --unmount …
    ├─ rwslpath  wslpath 的重实现（-a / -u / -w / -m）
    └─ .wslconfig / /etc/wsl.conf 的解析器（rwsl-core）
 ```
@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.9.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.10.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -177,7 +177,13 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
   - 采用 WSL 的 NTFS 转义约定：Linux 文件名中的 NTFS 非法 ASCII 字符映射到 `U+F000 + 字节`（`\` → `U+F05C`、`:` → `U+F03A`，以及 `* ? " < > |` 与控制字符）；Windows → WSL 时仅 `\\wsl.localhost` 路径做反转义，DrvFs 路径按 `wslpath` 语义保留转义拼写。
 - **`--manage <发行版> -s <true|false>`**：补齐 `wsl.exe --help` 中 `--set-sparse, -s` 的短选项别名，可与 `--allow-unsafe` 任意顺序组合。
 
-`rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--debug-shell`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
+### 调试 shell 与命令行边界对齐（0.10 新增）
+
+- **`rwsl --debug-shell`**：按 `WslClient.cpp::RunDebugShell()` 的流程实现——用当前进程令牌取用户 SID（`OpenProcessToken` + `GetTokenInformation(TokenUser)` + `ConvertSidToStringSidW`），打开 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\DebugShell` 读取以 SID 为值名的命名管道路径，再 `CreateFileW` 以 `SECURITY_SQOS_PRESENT`（匿名 SQOS）连接；成功后先写一个 `\n`（agetty 需要 LF 才打印提示符），进入 `ConsoleGuard` 交互模式，独立线程把 stdin 中继到管道、主线程把管道中继到 stdout，断开时补一个换行并恢复控制台。与 `wsl.exe` 一致，`--debug-shell` 之后的参数全部忽略（`rwsl --debug-shell x`、`--debug-shell --help` 等都直接尝试连接），`--debug-shell=…` 形式按无效选项拒绝。非管理员时打印 `运行调试 shell 需要以管理员身份运行 rwsl.exe。` 到 stdout 并以 1 退出；`AllowDebugShell=0` 策略与 `DebugShell` 键缺失/访问被拒的原始错误码分别处理。
+- **`-e` / `--exec` 边界**：`-e` / `--exec` 后面没有任何 token 时在解析阶段报错（对应 `wsl.exe` 的 `Wsl/E_INVALIDARG`）；`-e ""` 与 `wsl.exe` 一样无输出并退出 0；`-e "" x` 这种空命令名带参数的形式被拒绝（`Wsl/Service/E_INVALIDARG`）。
+- **`--shell-type` 严格校验**：只接受精确小写 `none` / `standard` / `login`，`noprofile` 与任意大小写变体（`STANDARD`、`Login` 等）在解析阶段拒绝；`--shell-type none` 不带命令在连接服务前被拒绝；`--shell-type=…` 等号写法按无效选项拒绝（与 `wsl.exe` 实测一致）。
+
+`rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
 
@@ -266,6 +272,10 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 `cmd_version` 先打印 `rwsl <版本>`，再调用 `version::wsl_versions()` 组装 7 行信息：安装目录由 `HKLM\…\Lxss\MSI\InstallLocation` 解析（缺失时回退 `%ProgramFiles%\WSL`）；WSL 版本取 `MSI\Version` 或 `wsl.exe` 的 PE 文件版本；其余五行由 `rwsl_core::versions::parse_embedded_versions` 扫描 `libwsl.dll`（回退 `wsl.exe`）得到——该函数按“可打印 ASCII NUL 结尾字符串、相邻间隔不超过 16 个零字节”的顺序维护 5 项滑动窗口，并用正则式的结构判断（DXCore：`10.x.x.x-日期-时间.ge-release`；Direct3D：三段数字-数字；MSRDC / WSLg：三段数字；内核：四段数字-后缀）识别版本块；MSRDC 另有 `msrdc.exe` 文件版本回退。
 
+### 9. 调试 shell（`crates/rwsl-service/src/debug_shell.rs`）
+
+`--debug-shell` 不经过 `ILxssUserSession`，而是连接 WSL 服务为当前用户创建的命名管道：SID 取自进程令牌，管道名取自 `HKLM\…\Lxss\DebugShell\<SID>`；`registry.rs` 为此提供保留原始错误码的 `debug_shell_pipe_name()`（区分键缺失、访问拒绝）与读取 `HKLM\SOFTWARE\Policies\Microsoft\Windows\WSL\AllowDebugShell` 的 `debug_shell_policy_allowed()`。连接后复用 `ConsoleGuard` 与 `handle.rs` 的阻塞读写做双向中继。
+
 ## 工程结构
 
 ```
@@ -281,7 +291,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 82 个单元测试（Linux 上跑 rwsl-cli 25 + rwsl-core 39 共 64 个；Windows 上另含 rwsl-service 的 18 个，含 2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 87 个单元测试（Linux 上跑 rwsl-cli 28 + rwsl-core 39 共 67 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -290,7 +300,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## 已知限制
 
-- 尚未实现：`--install` / `--update` / `--debug-shell` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd`；
+- 尚未实现：`--install` / `--update` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd`；
+- `--debug-shell`：非管理员时的管理员提示路径已真机对照；成功连接调试管道后的交互中继需要管理员权限且 WSL 调试 shell 正在运行，本机以普通权限运行，未做真机端到端验证（管道路径读取、令牌 SID/提权判断由单元测试与错误路径覆盖）；
 - `--version`：WSL 3.0.1.0 上 7 行版本信息与 `wsl.exe --version` 完全对齐；其中内核 / WSLg / Direct3D / DXCore 依赖扫描 `libwsl.dll`（回退 `wsl.exe`）里编译期字面量块的固定相对顺序，若未来 WSL 更换编译器布局导致匹配失败，这四行会被省略（不猜测填充）；MSRDC 还会回退 `msrdc.exe` 文件版本。仅在 WSL 3.0.1.0（x64）上真机验证；
 - `rwslpath` 是独立的 Windows 可执行文件，不访问 guest 文件系统，因此只做文本路径翻译，不跟随 Linux 符号链接（真实 `wslpath -w` / `-m` 会调用 `realpath(3)`）；路径规范化、扩展前缀、distro 校验与 NTFS 转义按 `microsoft/WSL/test/linux/unit_tests/wslpath.c` 的用例对齐并由单元测试覆盖。
 - `--import-in-place` 的 COM 调用与错误路径已真机验证，但成功注册真实 ext4 VHDX 的端到端路径未在本机验证（本机现有发行版的 VHDX 为 39 GB / 61 GB，不适合复制做测试盘；未新建测试用 ext4 磁盘）；
@@ -310,6 +321,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.7.0 新增的 `--list --online`（`-l -o`）在同一环境真机验证：`rwsl -l -o` 退出码 0，经 WinINet 拉取官方 manifest 后输出的 29 行（中英文标题两行、空行、表头 + 25 个发行版）与 `wsl.exe -l -o` **逐行完全一致**；`rwsl -l -o -q` 与 `rwsl -l -o --running` 均输出同一份在线表并退出 0；`rwsl -l -o -v` 与 `rwsl -l -o --all` 打印帮助并以 -1 退出（对应本机 `wsl.exe` 打印用法并退出 -1）；单独 `rwsl -o` / `rwsl --online` 报 `Invalid command line option`；`rwsl --version` 显示 `rwsl 0.7.0`。注册表覆盖与 `file://` 本地 manifest 读取见“已知限制”。
 
 - 0.8.0 新增的完整版本信息与选项解析对齐在同一环境真机验证：`rwsl --version` 输出 `rwsl 0.8.0` + 7 行（WSL 3.0.1.0 / 内核 6.18.40.1-1 / WSLg 1.0.79 / MSRDC 1.2.7214 / Direct3D 1.611.1-81528511 / DXCore 10.0.26100.1-240331-1435.ge-release / Windows 10.0.26200.8457），后 7 行与 `wsl.exe --version` **逐行完全一致**；`rwsl -v` 同样输出版本表且与 `wsl.exe --version` 对齐；`rwsl -v -l`、`rwsl -d Ubuntu-24.04 -v`、`rwsl -v -l -q` 均输出版本表，`rwsl -l -v` 为详细列表，`rwsl -l -q -v` 为帮助 + 退出 -1；`rwsl --verbose`、`-q`、`--all`、`-o`、`--online`、`-l --status`、`-l --version` 均报无效选项，`rwsl --status -l` 输出状态；`rwsl -l -o` / `rwsl -l -o -q` / `rwsl -l -o --all` 行为回归不变（`rwsl -l -o` 仍与 `wsl.exe -l -o` 逐行一致）。
+
+- 0.10.0 新增的 `--debug-shell` 与 `-e` / `--shell-type` 解析边界在同一环境真机对照 `wsl.exe`（3.0.1.0，中文系统，普通权限）：`rwsl --debug-shell`、`--debug-shell x`、`--debug-shell --bad`、`--debug-shell -d Ubuntu-24.04`、`--debug-shell --help` 的 stdout 文本与退出码 1 均与 `wsl.exe` 一致（仅程序名按 `rwsl.exe` 提示），`--debug-shell=1` 被拒绝；`-e` / `--exec` 无后续参数、`-d Ubuntu-24.04 -e` 在解析阶段拒绝，`-e ""` / `--exec ""` 无输出退出 0，`-e "" x` / `--exec "" x` 被拒绝；`--shell-type bogus|noprofile|STANDARD|Login` 与 `--shell-type none`（不带命令、带 `-d` 或带空 `--`）全部被拒绝，`--shell-type none -- echo hi`、`standard echo hi`、`login echo hi` 正常执行，`--shell-type=…` 等号写法被拒绝。解析错误的提示文本与输出流（`rwsl` 为 stderr + 退出 1，`wsl.exe` 为本地化 stdout + -1）仍保持 rwsl 自己的风格，未逐字对齐；管理员连接调试管道的成功路径未在本机验证（见已知限制）。
 
 ## 许可
 

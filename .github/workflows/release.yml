@@ -78,7 +78,7 @@ jobs:
             - `rwsl -d <发行版> -- /mnt/c/Windows/System32/cmd.exe /c …`：Windows 互操作 —— 在 WSL 2 中直接执行 `.exe`（Hyper-V socket + `CreateProcessW`，支持 stdin/stdout/stderr、`WSLENV` 与退出码透传）；0.5.0 新增 tty 下的 ConPTY（`CreatePseudoConsole` + `STARTUPINFOEXW` 属性 + `ResizePseudoConsole`，支持 VT 渲染输出、stdin 输入与窗口 resize，不可用时自动回退管道模式）
             - `rwsl --export <发行版> <文件>` / `rwsl --import <发行版> <目录> <文件>`：导出 / 导入发行版（tar / tar.gz / tar.xz，`-` 走 stdin/stdout 管道）
             - `rwsl --set-version <发行版> <1|2>`：WSL 1 / WSL 2 转换
-            - `rwsl --manage <发行版> --set-sparse|--move|--set-default-user|--resize|--compact`：发行版维护操作
+            - `rwsl --manage <发行版> --set-sparse|-s <true|false>|--move|--set-default-user|--resize|--compact`：发行版维护操作（`-s` 短选项、`--allow-unsafe` 组合）
             - `rwsl --mount <磁盘> [--vhd] [--bare] [--partition|-p N] [--type|-t ext4] [--options|-o ro] [--name|-n 名称]`：把物理磁盘或 VHD/VHDX 挂载进 WSL 2
             - `rwsl --unmount [磁盘]`：卸载并分离已挂载的磁盘（省略磁盘 = 全部）
             - `rwsl --distribution-id <GUID>` / `rwsl --system`：按发行版 GUID 启动，或在 WSLg 系统发行版中运行（`CreateLxProcess` 的 `USE_SYSTEM_DISTRO` 标志）
@@ -86,7 +86,8 @@ jobs:
             - `rwsl --import-in-place <名称> <VHDX>`：调用 `ImportDistributionInplace`，就地注册已有 ext4 VHDX
             - `rwsl -l -o` / `--list --online`：在线列出可安装发行版（WinINet 拉取官方 manifest，支持 `DistributionListUrl` / `DistributionListUrlAppend` 注册表覆盖与 `file://` 本地文件，输出与 `wsl.exe -l -o` 对齐）
             - `rwsl --version` / `rwsl -v`：与 `wsl.exe --version` 对齐的完整 7 行版本信息（WSL / 内核 / WSLg / MSRDC / Direct3D / DXCore / Windows，从安装的 `libwsl.dll` 内嵌字面量恢复组件版本）；顶层 `-v` 为 `--version` 别名，`--list` 之后的 `-v` 为详细列表
-            - `rwslpath -w /home`：Windows ↔ WSL 路径转换（`wslpath` 重实现）
+            - `rwslpath -w /home`：Windows ↔ WSL 路径转换（`wslpath` 重实现；0.9.0 对齐 WSL 测试集：扩展路径前缀 `\\?\C:\…` / `\\?\UNC\…`、`.`/`..` 规范化、保留尾部分隔符、`\\wsl.localhost\<distro>` 严格校验、NTFS 非法字符 `U+F000+byte` 转义）
+            - `rwsl --debug-shell`：连接 WSL 2 调试 shell 管道（`Lxss\DebugShell\<SID>` 命名管道、管理员提示与 `AllowDebugShell` 策略）；0.10.0 对齐 `-e/--exec` 无命令与 `-e ""`、`--shell-type none|standard|login` 严格取值与 `none` 必须有命令的解析边界
             - 零第三方 crate 依赖，MIT 许可
 
             详见 [README](https://github.com/gyy147852qq-boop/rwsl#readme)。

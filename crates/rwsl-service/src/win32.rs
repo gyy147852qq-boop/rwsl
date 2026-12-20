@@ -75,8 +75,18 @@ pub const OPEN_EXISTING: u32 = 3;
 pub const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 pub const FILE_TYPE_PIPE: u32 = 3;
 pub const ERROR_FILE_NOT_FOUND: u32 = 2;
+pub const ERROR_PATH_NOT_FOUND: u32 = 3;
+pub const ERROR_ACCESS_DENIED: u32 = 5;
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
 pub const ERROR_ELEVATION_REQUIRED: u32 = 740;
+
+// Named pipe client for `--debug-shell`
+pub const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
+
+// Tokens (advapi32)
+pub const TOKEN_QUERY: u32 = 0x0008;
+pub const TOKEN_USER_CLASS: u32 = 1;
+pub const TOKEN_ELEVATION_CLASS: u32 = 20;
 
 // Process creation (Windows interop from inside WSL 2)
 pub const HANDLE_FLAG_INHERIT: u32 = 0x1;
@@ -118,6 +128,7 @@ pub const INFINITE: u32 = 0xFFFF_FFFF;
 pub const HKEY_CURRENT_USER: HKEY = 0x8000_0001usize as HKEY;
 pub const HKEY_LOCAL_MACHINE: HKEY = 0x8000_0002usize as HKEY;
 pub const KEY_READ: u32 = 0x20019;
+pub const KEY_QUERY_VALUE: u32 = 0x0001;
 pub const KEY_SET_VALUE: u32 = 0x0002;
 pub const KEY_WOW64_64KEY: u32 = 0x0100;
 pub const REG_SZ: u32 = 1;
@@ -156,6 +167,28 @@ pub struct CONSOLE_SCREEN_BUFFER_INFO {
     pub wAttributes: u16,
     pub srWindow: SMALL_RECT,
     pub dwMaximumWindowSize: COORD,
+}
+
+/// `SID_AND_ATTRIBUTES` from `winnt.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SID_AND_ATTRIBUTES {
+    pub Sid: *mut c_void,
+    pub Attributes: u32,
+}
+
+/// `TOKEN_USER` from `winnt.h`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct TOKEN_USER {
+    pub User: SID_AND_ATTRIBUTES,
+}
+
+/// `TOKEN_ELEVATION` from `winnt.h`.
+#[repr(C)]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TOKEN_ELEVATION {
+    pub TokenIsElevated: u32,
 }
 
 /// `SOCKADDR_HV` from `hvsocket.h`.
@@ -269,6 +302,7 @@ extern "system" {
     pub fn SetConsoleOutputCP(wCodePageID: u32) -> BOOL;
     pub fn GetLastError() -> u32;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
+    pub fn LocalFree(hMem: *mut c_void) -> *mut c_void;
     pub fn WaitForSingleObject(hHandle: HANDLE, dwMilliseconds: DWORD) -> DWORD;
     pub fn CreateEventW(
         lpEventAttributes: *mut c_void,
@@ -419,6 +453,15 @@ extern "system" {
         cbData: u32,
     ) -> i32;
     pub fn RegCloseKey(hKey: HKEY) -> i32;
+    pub fn OpenProcessToken(ProcessHandle: HANDLE, DesiredAccess: u32, TokenHandle: *mut HANDLE) -> BOOL;
+    pub fn GetTokenInformation(
+        TokenHandle: HANDLE,
+        TokenInformationClass: u32,
+        TokenInformation: *mut c_void,
+        TokenInformationLength: u32,
+        ReturnLength: *mut u32,
+    ) -> BOOL;
+    pub fn ConvertSidToStringSidW(Sid: *mut c_void, StringSid: *mut LPWSTR) -> BOOL;
 }
 
 // ---------------------------------------------------------------------------

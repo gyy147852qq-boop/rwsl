@@ -9,7 +9,7 @@
 //!   -u, --user <name>           run as the given user
 //!   --cd <dir>                  working directory (Windows or Linux path)
 //!   -e, --exec <cmd...>         execute the rest of the command line directly
-//!   --shell-type <type>         none | standard | login | noprofile
+//!   --shell-type <type>         none | standard | login
 //!   -s, --set-default <name>    set the default distribution
 //!   -t, --terminate <name>      terminate the distribution
 //!   --shutdown [--force]        shut down all distributions
@@ -142,6 +142,9 @@ pub struct Options {
     pub status: bool,
     pub version: bool,
     pub help: bool,
+    /// `--debug-shell`: attach to the debug shell pipe (rest of command line
+    /// is ignored, like wsl.exe).
+    pub debug_shell: bool,
     pub set_default_version: Option<String>,
     pub unregister: Option<String>,
     pub export: Option<ExportOptions>,
@@ -170,7 +173,6 @@ impl std::error::Error for ParseError {}
 const UNSUPPORTED_VERBS: &[&str] = &[
     "--install",
     "--update",
-    "--debug-shell",
     "--web-download",
     "--no-distribution",
     "--no-launch",
@@ -211,12 +213,24 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
         }
 
         match tok {
+            "--debug-shell" => {
+                // wsl.exe runs the debug shell immediately and ignores any
+                // trailing arguments (even invalid ones); `--debug-shell=x`
+                // is rejected as an invalid option further below.
+                o.debug_shell = true;
+                return Ok(o);
+            }
             "--" => {
                 command_started = true;
                 i += 1;
             }
             "-e" | "--exec" => {
-                // Everything after -e is the command, verbatim.
+                if i + 1 >= args.len() {
+                    return Err(ParseError(format!("Missing command after option: {tok}")));
+                }
+                // Everything after -e is the command, verbatim. An empty
+                // first token (`-e ""`) is still a command (and succeeds with
+                // no output, matching wsl.exe).
                 command_started = true;
                 i += 1;
             }
@@ -238,7 +252,10 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
             }
             "-u" | "--user" => o.user = Some(take_value(args, &mut i, tok)?),
             "--cd" => o.cd = Some(take_value(args, &mut i, tok)?),
-            "--shell-type" => o.shell_type = Some(take_value(args, &mut i, tok)?),
+            "--shell-type" => {
+                let value = take_value(args, &mut i, tok)?;
+                o.shell_type = Some(parse_shell_type(&value)?);
+            }
             "-s" | "--set-default" => o.set_default = Some(take_value(args, &mut i, tok)?),
             "-t" | "--terminate" => o.terminate = Some(take_value(args, &mut i, tok)?),
             "--shutdown" => {
@@ -318,7 +335,6 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                     }
                     "--user" => o.user = Some(value),
                     "--cd" => o.cd = Some(value),
-                    "--shell-type" => o.shell_type = Some(value),
                     "--set-default" => o.set_default = Some(value),
                     "--terminate" => o.terminate = Some(value),
                     "--set-default-version" => o.set_default_version = Some(value),
@@ -340,8 +356,22 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
     if o.shutdown_force && !o.shutdown {
         return Err(ParseError("Invalid command line option: --force".into()));
     }
+    if o.shell_type.as_deref() == Some("none") && o.command.is_empty() && o.import.is_none() {
+        return Err(ParseError("--shell-type none requires a command".into()));
+    }
 
     Ok(o)
+}
+
+/// `--shell-type` accepts exactly the lowercase values wsl.exe accepts;
+/// `noprofile` and uppercase spellings are rejected (Wsl/E_INVALIDARG).
+fn parse_shell_type(value: &str) -> Result<String, ParseError> {
+    match value {
+        "none" | "standard" | "login" => Ok(value.to_string()),
+        other => Err(ParseError(format!(
+            "Invalid shell type '{other}' (expected none, standard or login)"
+        ))),
+    }
 }
 
 /// Validates `--distribution-id`: a GUID with or without braces/hyphens.
@@ -712,12 +742,14 @@ mod tests {
 
     #[test]
     fn equals_form_and_modifiers() {
-        let o = p(&["--distribution=Ubuntu-24.04", "--user", "root", "--cd=/tmp", "--shell-type=login", "ls"]);
+        let o = p(&["--distribution=Ubuntu-24.04", "--user", "root", "--cd=/tmp", "--shell-type", "login", "ls"]);
         assert_eq!(o.distro.as_deref(), Some("Ubuntu-24.04"));
         assert_eq!(o.user.as_deref(), Some("root"));
         assert_eq!(o.cd.as_deref(), Some("/tmp"));
         assert_eq!(o.shell_type.as_deref(), Some("login"));
         assert_eq!(o.command, vec!["ls"]);
+        // wsl.exe rejects the `--shell-type=…` equals form as an option.
+        assert!(parse(&["--shell-type=login".into(), "ls".into()]).is_err());
     }
 
     #[test]
@@ -843,7 +875,60 @@ mod tests {
     fn unsupported_verbs_are_recognised() {
         assert_eq!(p(&["--install"]).unsupported.as_deref(), Some("--install"));
         assert_eq!(p(&["--update"]).unsupported.as_deref(), Some("--update"));
-        assert_eq!(p(&["--debug-shell"]).unsupported.as_deref(), Some("--debug-shell"));
+        assert_eq!(p(&["--web-download"]).unsupported.as_deref(), Some("--web-download"));
+        assert!(p(&["--debug-shell"]).debug_shell);
+    }
+
+    #[test]
+    fn debug_shell_ignores_trailing_arguments() {
+        // wsl.exe runs the debug shell immediately and never parses what
+        // follows, including unknown options and other verbs.
+        for args in [
+            vec!["--debug-shell", "x"],
+            vec!["--debug-shell", "--bad"],
+            vec!["--debug-shell", "-d", "Ubuntu-24.04"],
+            vec!["--debug-shell", "--help"],
+            vec!["-d", "Ubuntu-24.04", "--debug-shell"],
+        ] {
+            let o = p(&args);
+            assert!(o.debug_shell, "args: {args:?}");
+            assert!(!o.help && o.command.is_empty());
+        }
+        // Only the bare `--debug-shell` token is accepted, no `=value` form.
+        assert!(parse(&["--debug-shell=1".into()]).is_err());
+    }
+
+    #[test]
+    fn exec_requires_a_command_but_accepts_an_empty_one() {
+        assert!(parse(&["-e".into()]).is_err());
+        assert!(parse(&["--exec".into()]).is_err());
+        assert!(parse(&["-d".into(), "Ubuntu".into(), "-e".into()]).is_err());
+        let o = p(&["-e", ""]);
+        assert!(o.distro.is_none());
+        assert_eq!(o.command, vec![""]);
+        let o = p(&["--exec", "", "arg"]);
+        assert_eq!(o.command, vec!["", "arg"]);
+    }
+
+    #[test]
+    fn shell_type_accepts_exactly_lowercase_none_standard_login() {
+        assert_eq!(p(&["--shell-type", "standard", "echo", "hi"]).shell_type.as_deref(), Some("standard"));
+        assert_eq!(p(&["--shell-type", "login", "ls"]).shell_type.as_deref(), Some("login"));
+        assert!(parse(&["--shell-type=login".into(), "ls".into()]).is_err());
+        assert_eq!(p(&["--shell-type", "none", "--", "echo", "hi"]).command, vec!["echo", "hi"]);
+        for bad in ["bogus", "noprofile", "STANDARD", "Login", "None", ""] {
+            assert!(
+                parse(&["--shell-type".into(), bad.into(), "echo".into()]).is_err(),
+                "expected {bad:?} to be rejected"
+            );
+        }
+        // `none` without a command is Wsl/E_INVALIDARG in wsl.exe.
+        assert!(parse(&["--shell-type".into(), "none".into()]).is_err());
+        assert!(parse(&["--shell-type".into(), "none".into(), "-d".into(), "Ubuntu".into()]).is_err());
+        assert!(parse(&["--shell-type".into(), "none".into(), "--".into()]).is_err());
+        // `standard`/`login` without a command launch an interactive shell.
+        assert!(p(&["--shell-type", "standard"]).command.is_empty());
+        assert!(p(&["--shell-type", "login"]).command.is_empty());
     }
 
     #[test]

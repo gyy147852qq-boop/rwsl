@@ -23,6 +23,7 @@
 
 pub mod com;
 pub mod console;
+pub mod debug_shell;
 pub mod error;
 pub mod handle;
 pub mod interop;

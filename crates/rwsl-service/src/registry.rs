@@ -27,15 +27,19 @@ impl Drop for Key {
     }
 }
 
-fn open_key(root: HKEY, subkey: &str, sam: u32) -> Option<Key> {
+fn open_key_ex(root: HKEY, subkey: &str, sam: u32) -> Result<Key, u32> {
     let wide = to_wide(subkey);
     let mut h: HKEY = null_mut();
     let rc = unsafe { RegOpenKeyExW(root, wide.as_ptr(), 0, sam, &mut h) };
     if rc == ERROR_SUCCESS && !h.is_null() {
-        Some(Key(h))
+        Ok(Key(h))
     } else {
-        None
+        Err(rc as u32)
     }
+}
+
+fn open_key(root: HKEY, subkey: &str, sam: u32) -> Option<Key> {
+    open_key_ex(root, subkey, sam).ok()
 }
 
 fn query_raw(key: &Key, name: &str) -> Option<(u32, Vec<u8>)> {
@@ -213,6 +217,40 @@ pub fn distribution_list_urls() -> DistributionListUrls {
         url: query_string(&key, "DistributionListUrl"),
         append: query_string(&key, "DistributionListUrlAppend"),
     }
+}
+
+/// Value name (the current user's string SID) under
+/// `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\DebugShell`.
+///
+/// The `DebugShell` subkey is restricted to administrators, so a non-elevated
+/// caller gets `ERROR_ACCESS_DENIED` — exactly what `wsl.exe --debug-shell`
+/// checks before printing its "run as administrator" message.
+pub fn debug_shell_pipe_name(sid: &str) -> Result<Option<String>, u32> {
+    let base = open_key_ex(HKEY_LOCAL_MACHINE, LXSS_KEY, KEY_READ | KEY_WOW64_64KEY)?;
+    let sub = to_wide("DebugShell");
+    let mut h: HKEY = null_mut();
+    let rc = unsafe { RegOpenKeyExW(base.0, sub.as_ptr(), 0, KEY_QUERY_VALUE, &mut h) };
+    if rc == ERROR_FILE_NOT_FOUND as i32 || rc == ERROR_PATH_NOT_FOUND as i32 {
+        return Ok(None);
+    }
+    if rc != ERROR_SUCCESS {
+        return Err(rc as u32);
+    }
+    let key = Key(h);
+    Ok(query_string(&key, sid).filter(|s| !s.is_empty()))
+}
+
+/// `HKLM\SOFTWARE\Policies\Microsoft\Windows\WSL\AllowDebugShell` (defaults
+/// to allowed when the policy is absent).
+pub fn debug_shell_policy_allowed() -> bool {
+    let Some(key) = open_key(
+        HKEY_LOCAL_MACHINE,
+        "SOFTWARE\\Policies\\Microsoft\\Windows\\WSL",
+        KEY_READ | KEY_WOW64_64KEY,
+    ) else {
+        return true;
+    };
+    query_u32(&key, "AllowDebugShell") != Some(0)
 }
 
 /// Windows build information from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`.
