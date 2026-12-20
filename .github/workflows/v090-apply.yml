@@ -1,0 +1,76 @@
+name: Apply and release v0.9.0
+
+on:
+  push:
+    paths:
+      - .github/workflows/v090-apply.yml
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Apply v0.9.0 patch and push
+        id: apply
+        shell: pwsh
+        run: |
+          curl.exe -fsSL "https://paste.c-net.org/DraftsWharf" -o "$env:RUNNER_TEMP\v090.patch"
+          $hash = (Get-FileHash "$env:RUNNER_TEMP\v090.patch" -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne "317e07a8a1f3ccc6338649eaa1d98c990a96c59adf3a38528a265d5a4659bad6") { throw "patch hash mismatch: $hash" }
+          git apply --check --exclude=.github/workflows/release.yml "$env:RUNNER_TEMP\v090.patch"
+          git apply --exclude=.github/workflows/release.yml "$env:RUNNER_TEMP\v090.patch"
+          git config user.name "gyy147852qq-boop"
+          git config user.email "gyy147852qq-boop@users.noreply.github.com"
+          git add -A
+          git diff --cached --check
+          git commit -m "v0.9.0: align rwslpath with WSL test suite and add --manage -s short option"
+          git push origin HEAD:main
+          "sha=$(git rev-parse HEAD)" >> $env:GITHUB_OUTPUT
+
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          cargo --version
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Build (release)
+        run: cargo build --workspace --release --locked
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/rwsl.exe dist/
+          Copy-Item target/release/rwslpath.exe dist/
+          Copy-Item README.md, LICENSE dist/
+          Compress-Archive -Path dist/* -DestinationPath "rwsl-v0.9.0-windows-x64.zip"
+          Get-FileHash "rwsl-v0.9.0-windows-x64.zip" -Algorithm SHA256 | Format-List
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.9.0
+          name: rwsl v0.9.0
+          target_commitish: ${{ steps.apply.outputs.sha }}
+          files: rwsl-*-windows-x64.zip
+          generate_release_notes: true
+          body: |
+            ## rwsl v0.9.0 — WSL 用户态层的 Rust 重写
+
+            下载 `rwsl-v0.9.0-windows-x64.zip`，解压后把 `rwsl.exe`、`rwslpath.exe` 放到 PATH 中即可。
+
+            - `rwslpath` 对齐 WSL 测试集：扩展路径 `\\?\C:\…` / `\\?\UNC\…`、`.`/`..` 规范化、尾部分隔符保留、`\\wsl.localhost\<distro>` 名校验与 NTFS 字符转义
+            - `rwsl --manage <发行版> -s <true|false>` 短选项
+            - 零第三方 crate 依赖，MIT 许可
+
+            详见 [README](https://github.com/gyy147852qq-boop/rwsl#readme)。
