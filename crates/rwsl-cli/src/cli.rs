@@ -22,7 +22,7 @@
 //!   --import <distro> <location> <file> [--version <1|2>] [--vhd]
 //!   --import-in-place <distro> <vhd-file>
 //!   --set-version <distro> <1|2>
-//!   --manage <distro> --set-sparse <true|false> [--allow-unsafe]
+//!   --manage <distro> --set-sparse, -s <true|false> [--allow-unsafe]
 //!                     | --move <dir> | --set-default-user <user>
 //!                     | --resize <size> | --compact
 //!   --mount <disk> [--vhd] [--bare] [--name <n>|-n] [--type <t>|-t]
@@ -503,7 +503,7 @@ fn parse_set_version(args: &[String]) -> Result<SetVersionOptions, ParseError> {
     })
 }
 
-/// `--manage <Distro> --set-sparse <true|false> [--allow-unsafe] | --move <dir>
+/// `--manage <Distro> --set-sparse, -s <true|false> [--allow-unsafe] | --move <dir>
 /// | --set-default-user <user> | --resize <size> | --compact`
 fn parse_manage(args: &[String]) -> Result<ManageOptions, ParseError> {
     let mut distro: Option<String> = None;
@@ -516,7 +516,7 @@ fn parse_manage(args: &[String]) -> Result<ManageOptions, ParseError> {
     let mut i = 0usize;
     while i < args.len() {
         let tok = args[i].as_str();
-        if tok == "--set-sparse" {
+        if tok == "--set-sparse" || tok == "-s" {
             let value = take_value(args, &mut i, tok)?;
             sparse = Some(parse_bool(&value)?);
         } else if let Some(value) = tok.strip_prefix("--set-sparse=") {
@@ -953,6 +953,12 @@ mod tests {
         assert_eq!(o.action, ManageAction::SetSparse { sparse: true, allow_unsafe: false });
 
         let o = p(&["--manage", "Ubuntu", "--set-sparse=false", "--allow-unsafe"]).manage.unwrap();
+        assert_eq!(o.action, ManageAction::SetSparse { sparse: false, allow_unsafe: true });
+
+        // `wsl.exe --help` documents `--set-sparse, -s <true|false>`.
+        let o = p(&["--manage", "Ubuntu", "-s", "true"]).manage.unwrap();
+        assert_eq!(o.action, ManageAction::SetSparse { sparse: true, allow_unsafe: false });
+        let o = p(&["--manage", "Ubuntu", "--allow-unsafe", "-s", "false"]).manage.unwrap();
         assert_eq!(o.action, ManageAction::SetSparse { sparse: false, allow_unsafe: true });
 
         assert_eq!(

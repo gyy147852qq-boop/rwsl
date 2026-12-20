@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.8.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.9.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -89,11 +89,11 @@ rwsl --manage Ubuntu-24.04 --resize 2TB
 rwsl --manage Ubuntu-24.04 --move D:\WSL\Ubuntu-moved
 rwsl --manage Ubuntu-24.04 --compact
 rwsl --manage Ubuntu-24.04 --set-sparse true               # 需 VHD 位于稀疏磁盘，否则提示加 --allow-unsafe
-rwsl --manage Ubuntu-24.04 --set-sparse true --allow-unsafe
+rwsl --manage Ubuntu-24.04 -s true --allow-unsafe
 rwsl --manage Ubuntu-24.04 --set-sparse false              # 改回前先 rwsl --shutdown
 ```
 
-`--import` 默认带 `--no-oobe` 语义（不启动首次登录初始化），与 `wsl.exe --import` 的默认行为一致；`--vhd` 等价于 `--format vhd`。`--resize` / `--set-sparse` 需要发行版完全停止，必要时先执行 `rwsl --shutdown`。
+`--import` 默认带 `--no-oobe` 语义（不启动首次登录初始化），与 `wsl.exe --import` 的默认行为一致；`--vhd` 等价于 `--format vhd`。`--resize` / `--set-sparse` 需要发行版完全停止，必要时先执行 `rwsl --shutdown`；`--set-sparse` 的短别名 `-s` 与 `wsl.exe --help` 一致（如 `rwsl --manage Ubuntu-24.04 -s true --allow-unsafe`）。
 
 ### 磁盘挂载（0.3 新增）
 
@@ -167,6 +167,16 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **顶层 `-v` 是 `--version` 的别名**：与 `wsl.exe` 一致，`rwsl -v`、`rwsl -v -l`、`rwsl -d Ubuntu-24.04 -v` 都输出完整版本信息；只有 `--list` 之后的 `-v` / `--verbose` 才表示详细列表。
 - **`--list` 之后的严格子解析**：`--list` 只接受列表修饰符（`--all`、`--running`、`-q|--quiet`、`-v|--verbose`、`-o|--online`），其余 token 报 `Invalid command line option`（如 `rwsl -l --status`、`rwsl -l --version` 被拒绝）；`--all` / `--running` / `-q` / `--quiet` / `--verbose` / `-o` / `--online` 不带 `--list` 单独出现也按无效选项拒绝，均与 `wsl.exe` 实测一致。顶层选项写在 `--list` 之前仍按原行为生效（如 `rwsl --status -l` 输出状态）。
 
+### `rwslpath` 对齐与 `--manage -s`（0.9 新增）
+
+- **`rwslpath` 路径转换按 WSL 测试集对齐**（对照 `microsoft/WSL/test/linux/unit_tests/wslpath.c`）：
+  - 绝对 Windows 路径规范化 `.` / `..` 与重复分隔符：`C:\Windows\..\Users` → `/mnt/c/Users`，`C:\Foo\` → `/mnt/c/Foo/`；相对路径仍只转换分隔符（`relative\path` → `relative/path`，`foo\` → `foo/`）。
+  - 支持扩展长度前缀 `\\?\C:\Users` → `/mnt/c/Users` 和 `\\?\UNC\wsl.localhost\<distro>\proc` → `/proc`。
+  - `\\wsl.localhost\<distro>` / `\\wsl$\<distro>` 校验 distro 与当前发行版名一致（不区分大小写且要求前缀边界）：其他发行版、仅前缀相同的名称（如 `Ubuntu-24.04-other`）以及空的 distro 均报 `wslpath: <输入>`，不再静默映射到当前发行版。
+  - WSL → Windows 保留尾部分隔符：`/mnt/c/Users/` → `C:\Users\`、`/proc/1/` → `\\wsl.localhost\Ubuntu-24.04\proc\1\`（盘符根 `/mnt/c/` 仍为 `C:\`，不会出现双斜杠）。
+  - 采用 WSL 的 NTFS 转义约定：Linux 文件名中的 NTFS 非法 ASCII 字符映射到 `U+F000 + 字节`（`\` → `U+F05C`、`:` → `U+F03A`，以及 `* ? " < > |` 与控制字符）；Windows → WSL 时仅 `\\wsl.localhost` 路径做反转义，DrvFs 路径按 `wslpath` 语义保留转义拼写。
+- **`--manage <发行版> -s <true|false>`**：补齐 `wsl.exe --help` 中 `--set-sparse, -s` 的短选项别名，可与 `--allow-unsafe` 任意顺序组合。
+
 `rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--debug-shell`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
@@ -213,7 +223,7 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 ### 4. `rwsl-core`（跨平台，纯 Rust，可在任何系统上跑测试）
 
-- `wslpath`：Windows ↔ WSL 路径转换，含 `\\wsl$\` / `\\wsl.localhost\`、`/mnt/<盘符>`、`..` 归一化、相对路径规则，与真实 `wslpath` 的 20 多条用例逐条对照；
+- `wslpath`：Windows ↔ WSL 路径转换，含 `\\wsl$\` / `\\wsl.localhost\`（distro 名校验）、`\\?\C:` / `\\?\UNC\` 扩展前缀、`/mnt/<盘符>`、`.`/`..` 归一化、尾部分隔符保留、NTFS 非法字符 `U+F000..U+F07F` 转义/反转义与相对路径规则，对齐 `microsoft/WSL` 的 `wslpath` 单元测试集；
 - `guid`：Win32 `GUID` 内存布局与文本互转，及 `CLSID_/IID_` 常量；
 - `distro`：`LxssDistributionState`、`LXSS_DISTRO_FLAGS_*` 与列表标签；
 - `config`：`.wslconfig`（`[wsl2]`、`[experimental]`…）与 `/etc/wsl.conf`（`[boot]`、`[automount]`、`[network]`、`[interop]`、`[user]`）解析；
@@ -271,7 +281,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 77 个单元测试（Linux 上跑 rwsl-cli 25 + rwsl-core 34 共 59 个；Windows 上另含 rwsl-service 的 18 个，含 2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 82 个单元测试（Linux 上跑 rwsl-cli 25 + rwsl-core 39 共 64 个；Windows 上另含 rwsl-service 的 18 个，含 2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -282,6 +292,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 尚未实现：`--install` / `--update` / `--debug-shell` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd`；
 - `--version`：WSL 3.0.1.0 上 7 行版本信息与 `wsl.exe --version` 完全对齐；其中内核 / WSLg / Direct3D / DXCore 依赖扫描 `libwsl.dll`（回退 `wsl.exe`）里编译期字面量块的固定相对顺序，若未来 WSL 更换编译器布局导致匹配失败，这四行会被省略（不猜测填充）；MSRDC 还会回退 `msrdc.exe` 文件版本。仅在 WSL 3.0.1.0（x64）上真机验证；
+- `rwslpath` 是独立的 Windows 可执行文件，不访问 guest 文件系统，因此只做文本路径翻译，不跟随 Linux 符号链接（真实 `wslpath -w` / `-m` 会调用 `realpath(3)`）；路径规范化、扩展前缀、distro 校验与 NTFS 转义按 `microsoft/WSL/test/linux/unit_tests/wslpath.c` 的用例对齐并由单元测试覆盖。
 - `--import-in-place` 的 COM 调用与错误路径已真机验证，但成功注册真实 ext4 VHDX 的端到端路径未在本机验证（本机现有发行版的 VHDX 为 39 GB / 61 GB，不适合复制做测试盘；未新建测试用 ext4 磁盘）；
 - `--system` 以命令模式真机验证；交互式 `--system`（无命令启动默认 shell）未单独在真实终端里验证；
 - `--export --vhd` 与 `--import --vhd` 的代码路径已按 IDL 实现，但在本机测试用小型发行版上，服务端和真实 `wsl.exe --vhd` 一样返回 `WSL_E_EXPORT_FAILED`（疑似依赖该发行版支持 VHD 导出），因此 VHD 路径未在真机成功验证；

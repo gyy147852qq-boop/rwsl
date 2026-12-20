@@ -600,7 +600,7 @@ fn print_help() {
       --import-in-place <名称> <文件名>  将现有 ext4 VHD/VHDX 文件就地导入为新发行版
       --set-version <名称> <1|2>  在 WSL 1 与 WSL 2 之间转换发行版
       --manage <名称> [操作]      管理发行版:
-          --set-sparse <true|false> [--allow-unsafe]  设置稀疏 VHD
+          --set-sparse, -s <true|false> [--allow-unsafe]  设置稀疏 VHD
           --move <目录>           移动发行版到新目录
           --set-default-user <用户>  设置默认登录用户
           --resize <大小>         调整虚拟磁盘大小（如 40GB）
@@ -657,7 +657,7 @@ Options:
       --import-in-place <name> <file>  import an existing ext4 VHD/VHDX file in place
       --set-version <name> <1|2>  convert a distribution between WSL 1 and WSL 2
       --manage <name> <action>    manage a distribution:
-          --set-sparse <true|false> [--allow-unsafe]  set sparse VHD mode
+          --set-sparse, -s <true|false> [--allow-unsafe]  set sparse VHD mode
           --move <dir>            move the distribution to a new directory
           --set-default-user <user>  set the default login user
           --resize <size>         resize the virtual disk (e.g. 40GB)
