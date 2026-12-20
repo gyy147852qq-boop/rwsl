@@ -85,6 +85,7 @@ jobs:
             - `rwsl --shutdown --force`：强制终止交互进程后关闭 WSL 虚拟机
             - `rwsl --import-in-place <名称> <VHDX>`：调用 `ImportDistributionInplace`，就地注册已有 ext4 VHDX
             - `rwsl -l -o` / `--list --online`：在线列出可安装发行版（WinINet 拉取官方 manifest，支持 `DistributionListUrl` / `DistributionListUrlAppend` 注册表覆盖与 `file://` 本地文件，输出与 `wsl.exe -l -o` 对齐）
+            - `rwsl --version` / `rwsl -v`：与 `wsl.exe --version` 对齐的完整 7 行版本信息（WSL / 内核 / WSLg / MSRDC / Direct3D / DXCore / Windows，从安装的 `libwsl.dll` 内嵌字面量恢复组件版本）；顶层 `-v` 为 `--version` 别名，`--list` 之后的 `-v` 为详细列表
             - `rwslpath -w /home`：Windows ↔ WSL 路径转换（`wslpath` 重实现）
             - 零第三方 crate 依赖，MIT 许可
 

@@ -31,6 +31,7 @@ pub mod online;
 pub mod registry;
 pub mod strings;
 pub mod transfer;
+pub mod version;
 pub mod win32;
 
 pub use com::{CreateLxProcessRequest, DistroConfig, LxProcessHandles, UserSession};

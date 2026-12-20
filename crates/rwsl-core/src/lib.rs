@@ -13,10 +13,13 @@
 //!   translation), matching the behaviour of the real tool.
 //! * [`manifest`] — parser for WSL's distribution manifest
 //!   (`DistributionInfo.json`), used by `--list --online`.
+//! * [`versions`] — locator for the compile-time version strings embedded in
+//!   WSL's binaries (`--version`).
 
 pub mod config;
 pub mod distro;
 pub mod guid;
 pub mod manifest;
 pub mod size;
+pub mod versions;
 pub mod wslpath;

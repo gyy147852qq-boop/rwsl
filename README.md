@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.7.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.8.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -61,7 +61,8 @@ rwsl -l -v                        # 表格：* 默认，英文状态（Running/S
 rwsl -l --running -q              # 只列正在运行的，只输出名字
 rwsl -l -o                        # 在线列出可安装的发行版（同 wsl.exe --list --online）
 rwsl --status                     # 默认发行版 / 默认版本
-rwsl --version                    # rwsl 自身版本 + 已安装 WSL 版本 + Windows 版本
+rwsl --version                    # rwsl 自身版本 + 完整 WSL 版本信息（同 wsl.exe --version 的 7 行）
+rwsl -v                           # 顶层 -v 等同 --version（--list 之后的 -v 仍是详细列表）
 rwsl -t Ubuntu-24.04              # 终止发行版
 rwsl --shutdown                   # 关闭 WSL 虚拟机
 rwsl --shutdown --force           # 强制终止交互进程后再关闭 WSL 虚拟机
@@ -160,6 +161,12 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **注册表覆盖**：`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\DistributionListUrl` 替换默认 manifest 地址，`DistributionListUrlAppend` 指定额外 manifest（其条目排在主列表之前并优先显示，同名去重）；两者都支持 `https://` 与 `file:///C:/path/to/file.json` 本地文件（UTF-8 / UTF-16 带 BOM 均可）。网络失败会给出可读错误（如 `Wsl/WININET_E_TIMEOUT: the operation timed out (WinINet error 12002)`）。
 - **manifest 解析**：`rwsl-core::manifest` 是零依赖手写 JSON 解析器（保留对象键顺序，支持 `\uXXXX` 与代理对转义），只保留 `Name` / `FriendlyName` 与架构过滤所需的字段；附带 `merge_online_lists`（override 优先 + 去重）与 `file_url_to_path`。网络下载与注册表读取在 `rwsl-service::online` / `registry::distribution_list_urls`。
 
+### 完整版本信息与选项解析对齐（0.8 新增）
+
+- **`--version` / `-v` 完整 7 行**：输出 `rwsl <版本>` 后依次为 WSL、内核、WSLg、MSRDC、Direct3D、DXCore、Windows 版本，后 7 行与 `wsl.exe --version` 逐行一致。WSL 版本取自 `HKLM\…\Lxss\MSI\Version`（缺失时回退读取安装目录 `wsl.exe` 的文件版本），Windows 版本取自注册表 `CurrentVersion`；内核 / WSLg / MSRDC / Direct3D / DXCore 是 `WslClient.cpp` 里的编译期宏，没有 API 或注册表值，`rwsl` 从已安装的 `libwsl.dll`（回退 `wsl.exe`）只读数据段中的五字符串字面量块（顺序为 `DXCore → Direct3D → MSRDC → WSLg → Kernel`）中提取，并按各字符串结构校验；若未来 WSL 改变了布局则省略对应行（MSRDC 还会回退到 `msrdc.exe` 的文件版本，去掉末尾 `.0`），绝不猜测填充。
+- **顶层 `-v` 是 `--version` 的别名**：与 `wsl.exe` 一致，`rwsl -v`、`rwsl -v -l`、`rwsl -d Ubuntu-24.04 -v` 都输出完整版本信息；只有 `--list` 之后的 `-v` / `--verbose` 才表示详细列表。
+- **`--list` 之后的严格子解析**：`--list` 只接受列表修饰符（`--all`、`--running`、`-q|--quiet`、`-v|--verbose`、`-o|--online`），其余 token 报 `Invalid command line option`（如 `rwsl -l --status`、`rwsl -l --version` 被拒绝）；`--all` / `--running` / `-q` / `--quiet` / `--verbose` / `-o` / `--online` 不带 `--list` 单独出现也按无效选项拒绝，均与 `wsl.exe` 实测一致。顶层选项写在 `--list` 之前仍按原行为生效（如 `rwsl --status -l` 输出状态）。
+
 `rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--debug-shell`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
@@ -211,7 +218,8 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 - `distro`：`LxssDistributionState`、`LXSS_DISTRO_FLAGS_*` 与列表标签；
 - `config`：`.wslconfig`（`[wsl2]`、`[experimental]`…）与 `/etc/wsl.conf`（`[boot]`、`[automount]`、`[network]`、`[interop]`、`[user]`）解析；
 - `size`：`8GB` / `512MB` 之类的大小解析与格式化；
-- `manifest`：WSL 发行版清单（`DistributionInfo.json`）解析、按架构过滤、每 flavor 前 4 条限制、与 override 清单合并去重及 `file://` URL 转本地路径。
+- `manifest`：WSL 发行版清单（`DistributionInfo.json`）解析、按架构过滤、每 flavor 前 4 条限制、与 override 清单合并去重及 `file://` URL 转本地路径；
+- `versions`：在 PE 镜像字节中定位 WSL 内嵌的 `DXCore → Direct3D → MSRDC → WSLg → Kernel` 版本字符串块，带结构校验与单测。
 
 ### 5. 发行版管理（`crates/rwsl-service/src/transfer.rs`）
 
@@ -244,14 +252,18 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 `--list --online` 不需要连接 COM 服务：先从 `HKLM\…\Lxss` 读取 `DistributionListUrl` / `DistributionListUrlAppend`，解析出主 manifest 与可选的 append manifest 地址（缺省用微软官方 URL）；`file://` 由 `rwsl_core::manifest::file_url_to_path` 转成本地路径后 `std::fs::read`，`http(s)://` 则通过 WinINet 下载（`InternetOpenW` 预配置代理，`InternetOpenUrlW(RELOAD | NO_UI | NO_CACHE_WRITE)`，循环 `InternetReadFile` 读取，8 MB 上限）；字节流支持 UTF-8 / UTF-16 BOM 解码后交给 `parse_manifest`，最后 `merge_online_lists(override, main, all)` 生成去重后的列表。CLI 的 `cmd_list` 在 `--online` 分支套用 `wsl.exe` 的组合校验与列宽规则输出表格。
 
+### 8. 版本信息（`crates/rwsl-service/src/version.rs`）
+
+`cmd_version` 先打印 `rwsl <版本>`，再调用 `version::wsl_versions()` 组装 7 行信息：安装目录由 `HKLM\…\Lxss\MSI\InstallLocation` 解析（缺失时回退 `%ProgramFiles%\WSL`）；WSL 版本取 `MSI\Version` 或 `wsl.exe` 的 PE 文件版本；其余五行由 `rwsl_core::versions::parse_embedded_versions` 扫描 `libwsl.dll`（回退 `wsl.exe`）得到——该函数按“可打印 ASCII NUL 结尾字符串、相邻间隔不超过 16 个零字节”的顺序维护 5 项滑动窗口，并用正则式的结构判断（DXCore：`10.x.x.x-日期-时间.ge-release`；Direct3D：三段数字-数字；MSRDC / WSLg：三段数字；内核：四段数字-后缀）识别版本块；MSRDC 另有 `msrdc.exe` 文件版本回退。
+
 ## 工程结构
 
 ```
 rwsl/
 ├── Cargo.toml                 # workspace（release: LTO、strip、opt-level="s"、panic=abort）
 ├── crates/
-│   ├── rwsl-core/             # 跨平台：wslpath / guid / distro / config / size / manifest
-│   ├── rwsl-service/          # Windows：COM 客户端、注册表、控制台、进程启动与中继、发行版管理（transfer.rs）、Windows 互操作（interop.rs）、在线列表（online.rs）
+│   ├── rwsl-core/             # 跨平台：wslpath / guid / distro / config / size / manifest / versions
+│   ├── rwsl-service/          # Windows：COM 客户端、注册表、控制台、进程启动与中继、发行版管理（transfer.rs）、Windows 互操作（interop.rs）、在线列表（online.rs）、版本信息（version.rs）
 │   └── rwsl-cli/              # 两个可执行文件：rwsl 与 rwslpath（手写参数解析）
 └── .github/workflows/         # ci.yml（测试 + clippy + 构建）与 release.yml（打 tag 自动发版）
 ```
@@ -259,7 +271,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 70 个单元测试（Linux 上跑 core + cli 共 54 个；Windows 上另含 rwsl-service 的 16 个，含 2 个在线 manifest 测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 77 个单元测试（Linux 上跑 rwsl-cli 25 + rwsl-core 34 共 59 个；Windows 上另含 rwsl-service 的 18 个，含 2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -269,7 +281,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 ## 已知限制
 
 - 尚未实现：`--install` / `--update` / `--debug-shell` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd`；
-- `--version` 只打印 rwsl 自身版本、已安装 WSL 版本与 Windows 版本；`wsl.exe --version` 里的内核、WSLg、MSRDC、Direct3D、DXCore 版本行本版未对齐（其中多条是 `wsl.exe`/`libwsl.dll` 的编译期字符串常量）；
+- `--version`：WSL 3.0.1.0 上 7 行版本信息与 `wsl.exe --version` 完全对齐；其中内核 / WSLg / Direct3D / DXCore 依赖扫描 `libwsl.dll`（回退 `wsl.exe`）里编译期字面量块的固定相对顺序，若未来 WSL 更换编译器布局导致匹配失败，这四行会被省略（不猜测填充）；MSRDC 还会回退 `msrdc.exe` 文件版本。仅在 WSL 3.0.1.0（x64）上真机验证；
 - `--import-in-place` 的 COM 调用与错误路径已真机验证，但成功注册真实 ext4 VHDX 的端到端路径未在本机验证（本机现有发行版的 VHDX 为 39 GB / 61 GB，不适合复制做测试盘；未新建测试用 ext4 磁盘）；
 - `--system` 以命令模式真机验证；交互式 `--system`（无命令启动默认 shell）未单独在真实终端里验证；
 - `--export --vhd` 与 `--import --vhd` 的代码路径已按 IDL 实现，但在本机测试用小型发行版上，服务端和真实 `wsl.exe --vhd` 一样返回 `WSL_E_EXPORT_FAILED`（疑似依赖该发行版支持 VHD 导出），因此 VHD 路径未在真机成功验证；
@@ -285,6 +297,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.6.0 新增的 `--distribution-id` / `--system` / `--shutdown --force` / `--import-in-place` 在同一环境真机验证：`rwsl --system -- sh -c 'echo "D=$WSL_DISTRO_NAME U=$(id -un)"'` 输出 `D= U=wslg`（与 `wsl.exe --system` 一致），`rwsl --system -u root -- id -un` 输出 `root`，`rwsl -d Ubuntu-24.04 --system …` 同样进入系统发行版；`--distribution-id {c5038509-52a8-4103-92b5-2009af74e2ba}` 与无连字符写法都能在 Ubuntu-24.04 中执行命令（`D=Ubuntu-24.04 U=ubuntu`），`-d kali-linux --distribution-id …` 被覆盖为 Ubuntu，`--distribution-id … -d kali-linux` 报 `Distribution name already set`，全零 GUID 返回 `0x80040302`，非法 GUID 在解析阶段报错，`--distribution-id=…` 等号写法被拒绝；`--shutdown --force` 退出码 0，随后 `rwsl -l -v` 显示 Ubuntu-24.04 与 kali-linux 均为 Stopped，重新启动恢复正常；`--force` 单独出现报无效选项；`--import-in-place` 对不存在的文件返回 `0x80070003`、对非 VHDX 文件返回 `0x80070057`（对应 `wsl.exe` 的 `Wsl/Service/RegisterDistro/E_INVALIDARG`），缺参数在解析阶段报错；成功导入真实 ext4 VHDX 的路径未在本机验证（见已知限制）。
 
 - 0.7.0 新增的 `--list --online`（`-l -o`）在同一环境真机验证：`rwsl -l -o` 退出码 0，经 WinINet 拉取官方 manifest 后输出的 29 行（中英文标题两行、空行、表头 + 25 个发行版）与 `wsl.exe -l -o` **逐行完全一致**；`rwsl -l -o -q` 与 `rwsl -l -o --running` 均输出同一份在线表并退出 0；`rwsl -l -o -v` 与 `rwsl -l -o --all` 打印帮助并以 -1 退出（对应本机 `wsl.exe` 打印用法并退出 -1）；单独 `rwsl -o` / `rwsl --online` 报 `Invalid command line option`；`rwsl --version` 显示 `rwsl 0.7.0`。注册表覆盖与 `file://` 本地 manifest 读取见“已知限制”。
+
+- 0.8.0 新增的完整版本信息与选项解析对齐在同一环境真机验证：`rwsl --version` 输出 `rwsl 0.8.0` + 7 行（WSL 3.0.1.0 / 内核 6.18.40.1-1 / WSLg 1.0.79 / MSRDC 1.2.7214 / Direct3D 1.611.1-81528511 / DXCore 10.0.26100.1-240331-1435.ge-release / Windows 10.0.26200.8457），后 7 行与 `wsl.exe --version` **逐行完全一致**；`rwsl -v` 同样输出版本表且与 `wsl.exe --version` 对齐；`rwsl -v -l`、`rwsl -d Ubuntu-24.04 -v`、`rwsl -v -l -q` 均输出版本表，`rwsl -l -v` 为详细列表，`rwsl -l -q -v` 为帮助 + 退出 -1；`rwsl --verbose`、`-q`、`--all`、`-o`、`--online`、`-l --status`、`-l --version` 均报无效选项，`rwsl --status -l` 输出状态；`rwsl -l -o` / `rwsl -l -o -q` / `rwsl -l -o --all` 行为回归不变（`rwsl -l -o` 仍与 `wsl.exe -l -o` 逐行一致）。
 
 ## 许可
 

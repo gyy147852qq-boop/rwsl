@@ -7,7 +7,7 @@ use rwsl_core::guid::Guid;
 use rwsl_core::wslpath::{translate, PathContext, PathMode};
 use rwsl_service::registry;
 use rwsl_service::strings::{current_directory, ui_language_is_chinese};
-use rwsl_service::{launch, online, transfer, LaunchRequest, UserSession};
+use rwsl_service::{launch, online, transfer, version, LaunchRequest, UserSession};
 
 use crate::cli;
 
@@ -232,17 +232,24 @@ fn cmd_status() -> Result<i32, String> {
 
 fn cmd_version() -> Result<i32, String> {
     println!("rwsl {RSWL_VERSION}");
-    if let Some(msi) = registry::msi_info() {
-        if let Some(v) = msi.version {
-            println!("{}: {v}", tr("WSL version", "WSL 版本"));
-        }
-        if let Some(kernel) = msi
-            .install_location
-            .map(|loc| format!("{}\\tools\\kernel", loc.trim_end_matches('\\')))
-            .and_then(|p| registry::file_version(&p))
-        {
-            println!("{}: {kernel}", tr("Kernel version", "内核版本"));
-        }
+    let versions = version::wsl_versions();
+    if let Some(v) = versions.wsl {
+        println!("{}: {v}", tr("WSL version", "WSL 版本"));
+    }
+    if let Some(v) = versions.kernel {
+        println!("{}: {v}", tr("Kernel version", "内核版本"));
+    }
+    if let Some(v) = versions.wslg {
+        println!("{}: {v}", tr("WSLg version", "WSLg 版本"));
+    }
+    if let Some(v) = versions.msrdc {
+        println!("{}: {v}", tr("MSRDC version", "MSRDC 版本"));
+    }
+    if let Some(v) = versions.direct3d {
+        println!("{}: {v}", tr("Direct3D version", "Direct3D 版本"));
+    }
+    if let Some(v) = versions.dxcore {
+        println!("{}: {v}", tr("DXCore version", "DXCore 版本"));
     }
     if let Some(v) = registry::windows_version() {
         if let Some(build) = v.build {
@@ -580,10 +587,10 @@ fn print_help() {
       --all                   列出全部发行版（配合 --list）
       --running               只列出正在运行的发行版（配合 --list）
   -q, --quiet                 只显示名称（配合 --list）
-  -v, --verbose               显示详细信息（配合 --list）
+  -v, --verbose               显示详细信息（--list 之后的 -v；顶层 -v 等同 --version）
   -o, --online                在线列出可安装的发行版（配合 --list）
       --status                显示默认发行版与默认版本
-      --version               显示版本信息
+      --version, -v           显示版本信息（WSL/内核/WSLg/MSRDC/Direct3D/DXCore/Windows）
       --set-default-version <1|2>  设置新发行版使用的默认 WSL 版本
       --unregister <名称>     注销（删除）发行版
       --export <名称> <文件名>     导出发行版（文件名用 - 表示写到标准输出）
@@ -637,10 +644,10 @@ Options:
       --all                   list all distributions (with --list)
       --running               list running distributions only (with --list)
   -q, --quiet                 show names only (with --list)
-  -v, --verbose               verbose output (with --list)
+  -v, --verbose               verbose output (after --list; top-level -v = --version)
   -o, --online                list installable distributions online (with --list)
       --status                show the default distribution and version
-      --version               show version information
+      --version, -v           show version information (WSL/kernel/WSLg/MSRDC/Direct3D/DXCore/Windows)
       --set-default-version <1|2>  default WSL version for new distributions
       --unregister <name>     unregister (delete) the distribution
       --export <name> <file>  export a distribution (file '-' = stdout)

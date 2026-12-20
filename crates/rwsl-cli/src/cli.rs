@@ -15,7 +15,7 @@
 //!   --shutdown [--force]        shut down all distributions
 //!   -l, --list [--all] [--running] [-q|--quiet] [-v|--verbose] [-o|--online]
 //!   --status                    show default distribution / version
-//!   --version                   show version information
+//!   --version, -v               show version information
 //!   --set-default-version <n>   default WSL version for new distributions
 //!   --unregister <name>         unregister (delete) a distribution
 //!   --export <distro> <file> [--vhd|--format tar|tar.gz|tar.xz|vhd]
@@ -183,15 +183,29 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
     let mut o = Options::default();
     let mut i = 0usize;
     let mut command_started = false;
-    // The token used for --online, so a bare `-o` can be reported exactly
-    // like wsl.exe does ("Invalid command line option: -o").
-    let mut online_token: Option<&str> = None;
+    // After `--list` wsl.exe only accepts list modifiers, e.g. `-l --status`
+    // and `-l --version` are rejected as invalid options.
+    let mut list_mode = false;
 
     while i < args.len() {
         let tok = args[i].as_str();
 
         if command_started {
             o.command.push(tok.to_string());
+            i += 1;
+            continue;
+        }
+
+        if list_mode {
+            match tok {
+                "-l" | "--list" => {}
+                "--all" => o.list_all = true,
+                "--running" => o.list_running = true,
+                "-q" | "--quiet" => o.list_quiet = true,
+                "-v" | "--verbose" => o.list_verbose = true,
+                "-o" | "--online" => o.list_online = true,
+                _ => return Err(ParseError(format!("Invalid command line option: {tok}"))),
+            }
             i += 1;
             continue;
         }
@@ -237,27 +251,13 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
             }
             "-l" | "--list" => {
                 o.list = true;
+                list_mode = true;
                 i += 1;
             }
-            "--all" => {
-                o.list_all = true;
-                i += 1;
-            }
-            "--running" => {
-                o.list_running = true;
-                i += 1;
-            }
-            "-q" | "--quiet" => {
-                o.list_quiet = true;
-                i += 1;
-            }
-            "-v" | "--verbose" => {
-                o.list_verbose = true;
-                i += 1;
-            }
-            "-o" | "--online" => {
-                o.list_online = true;
-                online_token = Some(tok);
+            "-v" => {
+                // At top level wsl.exe treats -v as --version; only after
+                // --list (handled in list_mode above) is it --verbose.
+                o.version = true;
                 i += 1;
             }
             "--status" => {
@@ -339,11 +339,6 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
 
     if o.shutdown_force && !o.shutdown {
         return Err(ParseError("Invalid command line option: --force".into()));
-    }
-    if let Some(token) = online_token {
-        if !o.list {
-            return Err(ParseError(format!("Invalid command line option: {token}")));
-        }
     }
 
     Ok(o)
@@ -743,6 +738,41 @@ mod tests {
             let e = parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap_err();
             assert_eq!(e.0, format!("Invalid command line option: {token}"));
         }
+    }
+
+    #[test]
+    fn short_v_is_version_outside_list_mode() {
+        let o = p(&["-v"]);
+        assert!(o.version && !o.list_verbose);
+        // -v before -l is the top-level --version alias.
+        let o = p(&["-v", "-l"]);
+        assert!(o.version && o.list && !o.list_verbose);
+        // -v after -l is --verbose for the list.
+        let o = p(&["-l", "-v"]);
+        assert!(o.list && o.list_verbose && !o.version);
+        let o = p(&["--list", "--verbose"]);
+        assert!(o.list && o.list_verbose);
+        let o = p(&["-d", "Ubuntu-24.04", "-v"]);
+        assert!(o.version);
+        assert_eq!(o.distro.as_deref(), Some("Ubuntu-24.04"));
+        // --verbose is only valid with --list, matching wsl.exe.
+        assert!(parse(&["--verbose".into()]).is_err());
+        assert!(parse(&["--verbose".into(), "-l".into()]).is_err());
+    }
+
+    #[test]
+    fn list_modifiers_require_list_first() {
+        for tok in ["--all", "--running", "-q", "--quiet", "--verbose", "-o", "--online"] {
+            let e = parse(&[tok.to_string()]).unwrap_err();
+            assert_eq!(e.0, format!("Invalid command line option: {tok}"));
+        }
+        // Tokens that are not list modifiers are rejected after --list.
+        for args in [vec!["-l", "--status"], vec!["--list", "--version"], vec!["-l", "Ubuntu"]] {
+            assert!(parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).is_err());
+        }
+        // Top-level options before --list keep working like wsl.exe.
+        let o = p(&["--status", "-l"]);
+        assert!(o.status && o.list);
     }
 
     #[test]
