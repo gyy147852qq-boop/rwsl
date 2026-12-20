@@ -7,7 +7,7 @@ use rwsl_core::guid::Guid;
 use rwsl_core::wslpath::{translate, PathContext, PathMode};
 use rwsl_service::registry;
 use rwsl_service::strings::{current_directory, ui_language_is_chinese};
-use rwsl_service::{launch, transfer, LaunchRequest, UserSession};
+use rwsl_service::{launch, online, transfer, LaunchRequest, UserSession};
 
 use crate::cli;
 
@@ -110,6 +110,32 @@ fn cmd_list(o: &cli::Options) -> Result<i32, String> {
         // wsl.exe prints its usage and exits with -1 for this combination.
         print_help();
         return Ok(-1);
+    }
+    if o.list_online {
+        // The installed wsl.exe (3.0.1) likewise rejects --online together
+        // with --verbose or --all by printing its usage and exiting with -1.
+        // --quiet and --running are ignored for the online list.
+        if o.list_verbose || o.list_all {
+            print_help();
+            return Ok(-1);
+        }
+        let entries = online::online_distributions(false)?;
+        println!(
+            "{}",
+            tr(
+                "The following is a list of valid distributions that can be installed.\nInstall using 'wsl.exe --install <Distro>'.",
+                "以下是可安装的有效分发的列表。\n使用“wsl.exe --install <Distro>”安装。"
+            )
+        );
+        // Column layout mirrors wsl.exe: NAME padded to max(len(name), 4) + 4.
+        let max_name = entries.iter().map(|e| e.name.chars().count()).max().unwrap_or(0).max("NAME".len());
+        let width = max_name + 4;
+        println!();
+        println!("{:<width$}FRIENDLY NAME", "NAME");
+        for e in &entries {
+            println!("{:<width$}{}", e.name, e.friendly_name);
+        }
+        return Ok(0);
     }
     if o.list_all && o.list_running {
         return Err("'--all' cannot be combined with '--running'".into());
@@ -555,6 +581,7 @@ fn print_help() {
       --running               只列出正在运行的发行版（配合 --list）
   -q, --quiet                 只显示名称（配合 --list）
   -v, --verbose               显示详细信息（配合 --list）
+  -o, --online                在线列出可安装的发行版（配合 --list）
       --status                显示默认发行版与默认版本
       --version               显示版本信息
       --set-default-version <1|2>  设置新发行版使用的默认 WSL 版本
@@ -585,7 +612,8 @@ fn print_help() {
   rwsl -d Ubuntu-24.04 -- uname -a
   rwsl -d Ubuntu-24.04 -u root -e ls -la /root
   rwsl -d Ubuntu-24.04 --cd /tmp -- ls
-  rwsl -l -v"
+  rwsl -l -v
+  rwsl -l -o"
     } else {
         "\
 Usage: rwsl [options] [command]
@@ -610,6 +638,7 @@ Options:
       --running               list running distributions only (with --list)
   -q, --quiet                 show names only (with --list)
   -v, --verbose               verbose output (with --list)
+  -o, --online                list installable distributions online (with --list)
       --status                show the default distribution and version
       --version               show version information
       --set-default-version <1|2>  default WSL version for new distributions
@@ -640,7 +669,8 @@ Examples:
   rwsl -d Ubuntu-24.04 -- uname -a
   rwsl -d Ubuntu-24.04 -u root -e ls -la /root
   rwsl -d Ubuntu-24.04 --cd /tmp -- ls
-  rwsl -l -v"
+  rwsl -l -v
+  rwsl -l -o"
     };
     println!("{text}");
 }

@@ -1,8 +1,9 @@
 //! Minimal hand-written Win32 / COM FFI bindings.
 //!
 //! `rwsl` intentionally has **zero crate dependencies** — it only links against
-//! the Windows system DLLs (`ole32`, `kernel32`, `advapi32`, `version`), so the
-//! whole workspace builds offline with nothing but the Rust toolchain.
+//! the Windows system DLLs (`ole32`, `kernel32`, `advapi32`, `version`, `ws2_32`,
+//! `wininet`), so the whole workspace builds offline with nothing but the Rust
+//! toolchain.
 
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
@@ -482,4 +483,52 @@ extern "system" {
     pub fn closesocket(s: SOCKET) -> i32;
     pub fn shutdown(s: SOCKET, how: i32) -> i32;
     pub fn WSAGetLastError() -> i32;
+}
+
+// ---------------------------------------------------------------------------
+// wininet — HTTPS download of the distribution manifest (`--list --online`).
+// WSL itself also uses WinINet/WinHTTP, so this picks up the system proxy
+// configuration (INTERNET_OPEN_TYPE_PRECONFIG) just like wsl.exe.
+// ---------------------------------------------------------------------------
+
+pub type HINTERNET = *mut c_void;
+
+pub const INTERNET_OPEN_TYPE_PRECONFIG: u32 = 0;
+pub const INTERNET_FLAG_RELOAD: u32 = 0x8000_0000;
+pub const INTERNET_FLAG_NO_UI: u32 = 0x0000_0200;
+pub const INTERNET_FLAG_NO_CACHE_WRITE: u32 = 0x0400_0000;
+pub const INTERNET_OPTION_CONNECT_TIMEOUT: u32 = 2;
+pub const INTERNET_OPTION_SEND_TIMEOUT: u32 = 4;
+pub const INTERNET_OPTION_RECEIVE_TIMEOUT: u32 = 5;
+
+#[link(name = "wininet")]
+extern "system" {
+    pub fn InternetOpenW(
+        lpszAgent: LPCWSTR,
+        dwAccessType: u32,
+        lpszProxy: LPCWSTR,
+        lpszProxyBypass: LPCWSTR,
+        dwFlags: u32,
+    ) -> HINTERNET;
+    pub fn InternetOpenUrlW(
+        hInternet: HINTERNET,
+        lpszUrl: LPCWSTR,
+        lpszHeaders: LPCWSTR,
+        dwHeadersLength: u32,
+        dwFlags: u32,
+        dwContext: usize,
+    ) -> HINTERNET;
+    pub fn InternetReadFile(
+        hFile: HINTERNET,
+        lpBuffer: *mut u8,
+        dwNumberOfBytesToRead: u32,
+        lpdwNumberOfBytesRead: *mut u32,
+    ) -> BOOL;
+    pub fn InternetCloseHandle(hInternet: HINTERNET) -> BOOL;
+    pub fn InternetSetOptionW(
+        hInternet: HINTERNET,
+        dwOption: u32,
+        lpBuffer: *mut c_void,
+        dwBufferLength: u32,
+    ) -> BOOL;
 }

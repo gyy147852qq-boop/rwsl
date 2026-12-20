@@ -27,6 +27,7 @@ pub mod error;
 pub mod handle;
 pub mod interop;
 pub mod launch;
+pub mod online;
 pub mod registry;
 pub mod strings;
 pub mod transfer;

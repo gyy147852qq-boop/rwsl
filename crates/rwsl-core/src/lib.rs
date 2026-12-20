@@ -11,9 +11,12 @@
 //! * [`size`]     — parsing of the human readable sizes used in `.wslconfig`.
 //! * [`wslpath`]  — a native reimplementation of `wslpath` (Windows ⇄ WSL path
 //!   translation), matching the behaviour of the real tool.
+//! * [`manifest`] — parser for WSL's distribution manifest
+//!   (`DistributionInfo.json`), used by `--list --online`.
 
 pub mod config;
 pub mod distro;
 pub mod guid;
+pub mod manifest;
 pub mod size;
 pub mod wslpath;

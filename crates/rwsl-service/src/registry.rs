@@ -195,6 +195,26 @@ pub fn msi_info() -> Option<MsiInfo> {
     })
 }
 
+/// Machine-wide `DistributionListUrl` / `DistributionListUrlAppend` values
+/// under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss`, which override
+/// (or extend) the built-in manifest URL used by `--list --online`. Both
+/// accept `https://` URLs and `file:///C:/…` local files.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DistributionListUrls {
+    pub url: Option<String>,
+    pub append: Option<String>,
+}
+
+pub fn distribution_list_urls() -> DistributionListUrls {
+    let Some(key) = open_key(HKEY_LOCAL_MACHINE, LXSS_KEY, KEY_READ | KEY_WOW64_64KEY) else {
+        return DistributionListUrls::default();
+    };
+    DistributionListUrls {
+        url: query_string(&key, "DistributionListUrl"),
+        append: query_string(&key, "DistributionListUrlAppend"),
+    }
+}
+
 /// Windows build information from `HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion`.
 #[derive(Debug, Clone, Default)]
 pub struct WindowsVersion {

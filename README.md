@@ -10,7 +10,7 @@
 ```
 rwsl (Rust)  ──COM/ILxssUserSession──▶  wslservice.exe ──▶  WSL 2 虚拟机 / WSL 1 进程
    │
-   ├─ rwsl      命令行：-d / --distribution-id / --system / -u / --cd / -e / -l / -v / -t / --shutdown / --status / --version / --export / --import / --import-in-place / --set-version / --manage / --mount / --unmount …
+   ├─ rwsl      命令行：-d / --distribution-id / --system / -u / --cd / -e / -l / -l -o / -v / -t / --shutdown / --status / --version / --export / --import / --import-in-place / --set-version / --manage / --mount / --unmount …
    ├─ rwslpath  wslpath 的重实现（-a / -u / -w / -m）
    └─ .wslconfig / /etc/wsl.conf 的解析器（rwsl-core）
 ```
@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.6.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.7.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -59,6 +59,7 @@ rwsl --system -- sh -c 'id -un'   # 在 WSLg 系统发行版里执行命令（�
 rwsl -l                           # 列出全部发行版（标题行 + 名称，默认项带 (默认值)）
 rwsl -l -v                        # 表格：* 默认，英文状态（Running/Stopped），WSL 版本
 rwsl -l --running -q              # 只列正在运行的，只输出名字
+rwsl -l -o                        # 在线列出可安装的发行版（同 wsl.exe --list --online）
 rwsl --status                     # 默认发行版 / 默认版本
 rwsl --version                    # rwsl 自身版本 + 已安装 WSL 版本 + Windows 版本
 rwsl -t Ubuntu-24.04              # 终止发行版
@@ -147,6 +148,18 @@ rwsl -d Ubuntu-24.04 -- python3 -c "import pty,os; os.execvp('/mnt/c/Windows/Sys
 - `--shutdown --force`：把 `force` 透传给 COM `Shutdown(BOOL)`，强制结束仍在运行的交互进程后关闭 WSL 虚拟机；`--force` 单独出现会被当作无效选项拒绝。
 - `--import-in-place <名称> <VHDX 文件>`：调用 vtable 槽位 24 `ImportDistributionInplace(name, vhdPath)`，把已有 ext4 VHD/VHDX 原地注册为新发行版（不复制磁盘），成功时打印 `Operation succeeded.` / `操作成功完成。`。
 
+### 在线发行版列表（0.7 新增）
+
+```powershell
+rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发行版
+```
+
+- **数据来源**：默认从 `https://raw.githubusercontent.com/microsoft/WSL/master/distributions/DistributionInfo.json` 通过 WinINet（`InternetOpenW` + `InternetOpenUrlW` + `InternetReadFile`，系统代理配置自动生效，连接/发送/接收超时 20 秒）下载并解析；与 `wsl.exe` 使用同一网络栈和同一份 manifest。
+- **输出格式**：与 `wsl.exe -l -o` 逐行一致——本地化标题两行、空行、`NAME` 与 `FRIENDLY NAME` 表头（名称列宽 = 最长名称与 `NAME` 取大者再 +4），以及 25 个可安装发行版；每个 `ModernDistributions` flavor 默认只显示前 4 个版本（如 `Ubuntu-20.04` 被省略），随后是 legacy `Distributions` 中未被同名条目覆盖的条目；条目按 manifest 顺序、按 `Name` 精确去重（首次出现者优先），并按当前进程架构过滤（x64 需 `Amd64Url` 非空 / legacy `Amd64: true`，arm64 对应 `Arm64Url` / `Arm64`）。
+- **选项组合**（对照本机 WSL 3.0.1.0 实测）：`-l -o -q` 与 `-l -o --running` 中 `-q` / `--running` 被忽略，仍输出完整在线表并退出 0；`-l -o -v` 与 `-l -o --all` 打印完整帮助并以 -1 退出（与本机 `wsl.exe` 一致）；单独写 `-o` / `--online` 会被当作无效命令行参数拒绝。
+- **注册表覆盖**：`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\DistributionListUrl` 替换默认 manifest 地址，`DistributionListUrlAppend` 指定额外 manifest（其条目排在主列表之前并优先显示，同名去重）；两者都支持 `https://` 与 `file:///C:/path/to/file.json` 本地文件（UTF-8 / UTF-16 带 BOM 均可）。网络失败会给出可读错误（如 `Wsl/WININET_E_TIMEOUT: the operation timed out (WinINet error 12002)`）。
+- **manifest 解析**：`rwsl-core::manifest` 是零依赖手写 JSON 解析器（保留对象键顺序，支持 `\uXXXX` 与代理对转义），只保留 `Name` / `FriendlyName` 与架构过滤所需的字段；附带 `merge_online_lists`（override 优先 + 去重）与 `file_url_to_path`。网络下载与注册表读取在 `rwsl-service::online` / `registry::distribution_list_urls`。
+
 `rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--debug-shell`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
@@ -197,7 +210,8 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 - `guid`：Win32 `GUID` 内存布局与文本互转，及 `CLSID_/IID_` 常量；
 - `distro`：`LxssDistributionState`、`LXSS_DISTRO_FLAGS_*` 与列表标签；
 - `config`：`.wslconfig`（`[wsl2]`、`[experimental]`…）与 `/etc/wsl.conf`（`[boot]`、`[automount]`、`[network]`、`[interop]`、`[user]`）解析；
-- `size`：`8GB` / `512MB` 之类的大小解析与格式化。
+- `size`：`8GB` / `512MB` 之类的大小解析与格式化；
+- `manifest`：WSL 发行版清单（`DistributionInfo.json`）解析、按架构过滤、每 flavor 前 4 条限制、与 override 清单合并去重及 `file://` URL 转本地路径。
 
 ### 5. 发行版管理（`crates/rwsl-service/src/transfer.rs`）
 
@@ -226,14 +240,18 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 交互式终端下 guest 会置 `CreatePseudoconsole = true` 时，`rwsl` 走 ConPTY；非 tty 的命令、管道和重定向走管道中继。两条路径的输出格式不同：ConPTY 下终端流是 VT 渲染序列（含清屏、光标和标题转义），Windows 侧程序看到的是真实控制台（`[Console]::WindowWidth/Height` 与 `TIOCGWINSZ` 一致，resize 会实时转发）。
 
+### 7. 在线发行版列表（`crates/rwsl-service/src/online.rs`）
+
+`--list --online` 不需要连接 COM 服务：先从 `HKLM\…\Lxss` 读取 `DistributionListUrl` / `DistributionListUrlAppend`，解析出主 manifest 与可选的 append manifest 地址（缺省用微软官方 URL）；`file://` 由 `rwsl_core::manifest::file_url_to_path` 转成本地路径后 `std::fs::read`，`http(s)://` 则通过 WinINet 下载（`InternetOpenW` 预配置代理，`InternetOpenUrlW(RELOAD | NO_UI | NO_CACHE_WRITE)`，循环 `InternetReadFile` 读取，8 MB 上限）；字节流支持 UTF-8 / UTF-16 BOM 解码后交给 `parse_manifest`，最后 `merge_online_lists(override, main, all)` 生成去重后的列表。CLI 的 `cmd_list` 在 `--online` 分支套用 `wsl.exe` 的组合校验与列宽规则输出表格。
+
 ## 工程结构
 
 ```
 rwsl/
 ├── Cargo.toml                 # workspace（release: LTO、strip、opt-level="s"、panic=abort）
 ├── crates/
-│   ├── rwsl-core/             # 跨平台：wslpath / guid / distro / config / size
-│   ├── rwsl-service/          # Windows：COM 客户端、注册表、控制台、进程启动与中继、发行版管理（transfer.rs）、Windows 互操作（interop.rs）
+│   ├── rwsl-core/             # 跨平台：wslpath / guid / distro / config / size / manifest
+│   ├── rwsl-service/          # Windows：COM 客户端、注册表、控制台、进程启动与中继、发行版管理（transfer.rs）、Windows 互操作（interop.rs）、在线列表（online.rs）
 │   └── rwsl-cli/              # 两个可执行文件：rwsl 与 rwslpath（手写参数解析）
 └── .github/workflows/         # ci.yml（测试 + clippy + 构建）与 release.yml（打 tag 自动发版）
 ```
@@ -241,7 +259,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 62 个单元测试（Linux 上跑 core + cli 共 48 个；Windows 上另含 rwsl-service 的 14 个，其中 5 个是互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 70 个单元测试（Linux 上跑 core + cli 共 54 个；Windows 上另含 rwsl-service 的 16 个，含 2 个在线 manifest 测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -255,6 +273,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - `--import-in-place` 的 COM 调用与错误路径已真机验证，但成功注册真实 ext4 VHDX 的端到端路径未在本机验证（本机现有发行版的 VHDX 为 39 GB / 61 GB，不适合复制做测试盘；未新建测试用 ext4 磁盘）；
 - `--system` 以命令模式真机验证；交互式 `--system`（无命令启动默认 shell）未单独在真实终端里验证；
 - `--export --vhd` 与 `--import --vhd` 的代码路径已按 IDL 实现，但在本机测试用小型发行版上，服务端和真实 `wsl.exe --vhd` 一样返回 `WSL_E_EXPORT_FAILED`（疑似依赖该发行版支持 VHD 导出），因此 VHD 路径未在真机成功验证；
+- `--list --online`：默认 HTTPS manifest 已真机验证；`DistributionListUrl` / `DistributionListUrlAppend` 的 `file://` 与去重逻辑由单元测试覆盖，但向 `HKLM\…\Lxss` 写入真实覆盖值的端到端路径未在本机验证（需要管理员权限，本机未改动机器级注册表）；manifest 按当前进程架构过滤（x64 真机验证，arm64 分支仅单测）；本机 `wsl.exe` 3.0.1.0 拒绝 `--list --online --all`，`rwsl` 的 CLI 按实测同样拒绝（解析/合并层保留了 all 参数）；在线列表需要网络连接；
 - Windows 互操作的 ConPTY 路径需要宿主进程能调用 `CreatePseudoConsole`：在本机用 agent 工具链启动的受限进程树里，该 API（含最小原生 C 程序和系统自带的 `wsl.exe`）一律返回 `HRESULT 0x80070006`（`ERROR_INVALID_HANDLE`），只有 `explorer.exe` 启动的普通桌面进程里才成功；`rwsl` 遇到失败会自动回退到管道中继并打印警告。ConPTY 以 `flags = 0` 创建（不带 `PSEUDOCONSOLE_INHERIT_CURSOR`，避免向无应答的 Linux tty 发光标位置查询）；全屏 TUI 程序（`vim` 等）和中文输入法交互未做真机测试；
 - `ILxssUserSession` 是微软的内部接口，跨 WSL 版本可能变化；本项目按 WSL 3.x（MSI / Store 版）的 IDL 实现，服务端仍是已安装的 WSL，因此只应与它自带的客户端版本配套使用；
 - 已在 Windows 11 25H2（build 26200）+ WSL 3.0.1.0 上对照 `wsl.exe` 与 `wslpath` 真机验证：`-l` / `-l -v` / `-l --running` / `-l -q`（含中文系统下的标题、默认项后缀与英文状态列）、停止状态的发行版首次启动、stdin 管道、stdout/stderr 分离、退出码透传、`--cd` Windows 路径、`-u root` / 不存在的用户报错、`-t` / `--shutdown`、`rwslpath -a -u` / `-w`；
@@ -264,6 +283,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.5.0 新增的 ConPTY 路径在同一环境真机验证。由于 agent 进程树里 `CreatePseudoConsole` 不可用（0x80070006），真实 ConPTY 通过 `explorer.exe` 启动批处理来运行 `rwsl.exe`（普通桌面上下文），Linux 侧用 Python `pty.fork()` + `TIOCSWINSZ` 驱动：`echo`（输出 `conpty-ok`、退出码 5 透传）、`stderr`（stdout/stderr 混排）、`size`（`[Console]::WindowWidth/Height` 返回 100/30）、`resize`（运行中把 pty 从 80×24 改为 111×35，子进程读到 111x35）、`input`（1 秒后向 pty master 写 `hello\r\n`，`set /p` 读到 `got:hello`，退出码 3）五个场景全部通过；回退路径也在 agent 进程树下验证（打印 `CreatePseudoConsole failed (HRESULT 0x80070006); falling back to pipe mode` 后 `echo` 场景通过），管道模式互操作回归正常（`echo pipe-ok` + 退出码 7、stderr 输出）。排查中用一个最小 Win32 C 探针确认：当父进程 stdout 被重定向到文件时，若走 ConPTY 的子进程 `STARTUPINFO` 未设 `STARTF_USESTDHANDLES`，Windows 11 25H2 会把父进程的文件句柄复制给它；设置该标志（句柄为 NULL）后输出正确回到伪控制台。
 
 - 0.6.0 新增的 `--distribution-id` / `--system` / `--shutdown --force` / `--import-in-place` 在同一环境真机验证：`rwsl --system -- sh -c 'echo "D=$WSL_DISTRO_NAME U=$(id -un)"'` 输出 `D= U=wslg`（与 `wsl.exe --system` 一致），`rwsl --system -u root -- id -un` 输出 `root`，`rwsl -d Ubuntu-24.04 --system …` 同样进入系统发行版；`--distribution-id {c5038509-52a8-4103-92b5-2009af74e2ba}` 与无连字符写法都能在 Ubuntu-24.04 中执行命令（`D=Ubuntu-24.04 U=ubuntu`），`-d kali-linux --distribution-id …` 被覆盖为 Ubuntu，`--distribution-id … -d kali-linux` 报 `Distribution name already set`，全零 GUID 返回 `0x80040302`，非法 GUID 在解析阶段报错，`--distribution-id=…` 等号写法被拒绝；`--shutdown --force` 退出码 0，随后 `rwsl -l -v` 显示 Ubuntu-24.04 与 kali-linux 均为 Stopped，重新启动恢复正常；`--force` 单独出现报无效选项；`--import-in-place` 对不存在的文件返回 `0x80070003`、对非 VHDX 文件返回 `0x80070057`（对应 `wsl.exe` 的 `Wsl/Service/RegisterDistro/E_INVALIDARG`），缺参数在解析阶段报错；成功导入真实 ext4 VHDX 的路径未在本机验证（见已知限制）。
+
+- 0.7.0 新增的 `--list --online`（`-l -o`）在同一环境真机验证：`rwsl -l -o` 退出码 0，经 WinINet 拉取官方 manifest 后输出的 29 行（中英文标题两行、空行、表头 + 25 个发行版）与 `wsl.exe -l -o` **逐行完全一致**；`rwsl -l -o -q` 与 `rwsl -l -o --running` 均输出同一份在线表并退出 0；`rwsl -l -o -v` 与 `rwsl -l -o --all` 打印帮助并以 -1 退出（对应本机 `wsl.exe` 打印用法并退出 -1）；单独 `rwsl -o` / `rwsl --online` 报 `Invalid command line option`；`rwsl --version` 显示 `rwsl 0.7.0`。注册表覆盖与 `file://` 本地 manifest 读取见“已知限制”。
 
 ## 许可
 

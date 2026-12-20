@@ -13,7 +13,7 @@
 //!   -s, --set-default <name>    set the default distribution
 //!   -t, --terminate <name>      terminate the distribution
 //!   --shutdown [--force]        shut down all distributions
-//!   -l, --list [--all] [--running] [-q|--quiet] [-v|--verbose]
+//!   -l, --list [--all] [--running] [-q|--quiet] [-v|--verbose] [-o|--online]
 //!   --status                    show default distribution / version
 //!   --version                   show version information
 //!   --set-default-version <n>   default WSL version for new distributions
@@ -136,6 +136,9 @@ pub struct Options {
     pub list_running: bool,
     pub list_quiet: bool,
     pub list_verbose: bool,
+    /// `-o` / `--online`: list installable distributions from the manifest
+    /// (only valid together with `--list`, like wsl.exe).
+    pub list_online: bool,
     pub status: bool,
     pub version: bool,
     pub help: bool,
@@ -180,6 +183,9 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
     let mut o = Options::default();
     let mut i = 0usize;
     let mut command_started = false;
+    // The token used for --online, so a bare `-o` can be reported exactly
+    // like wsl.exe does ("Invalid command line option: -o").
+    let mut online_token: Option<&str> = None;
 
     while i < args.len() {
         let tok = args[i].as_str();
@@ -247,6 +253,11 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
             }
             "-v" | "--verbose" => {
                 o.list_verbose = true;
+                i += 1;
+            }
+            "-o" | "--online" => {
+                o.list_online = true;
+                online_token = Some(tok);
                 i += 1;
             }
             "--status" => {
@@ -328,6 +339,11 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
 
     if o.shutdown_force && !o.shutdown {
         return Err(ParseError("Invalid command line option: --force".into()));
+    }
+    if let Some(token) = online_token {
+        if !o.list {
+            return Err(ParseError(format!("Invalid command line option: {token}")));
+        }
     }
 
     Ok(o)
@@ -715,6 +731,18 @@ mod tests {
         assert!(o.list && o.list_verbose && o.list_running && !o.list_quiet);
         let o = p(&["-l", "-q"]);
         assert!(o.list && o.list_quiet);
+    }
+
+    #[test]
+    fn list_online_flag_requires_list() {
+        assert!(p(&["-l", "-o"]).list_online);
+        assert!(p(&["--list", "--online"]).list_online);
+        let o = p(&["-l", "-o", "-q", "--running"]);
+        assert!(o.list_online && o.list_quiet && o.list_running);
+        for (args, token) in [(vec!["-o"], "-o"), (vec!["--online"], "--online")] {
+            let e = parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap_err();
+            assert_eq!(e.0, format!("Invalid command line option: {token}"));
+        }
     }
 
     #[test]
