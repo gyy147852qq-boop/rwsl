@@ -10,19 +10,31 @@
 //! 2. Connect four Hyper-V sockets to `(VmId, port)`: stdin, stdout, stderr
 //!    and control (responses + exit status). `VmId` is the instance id
 //!    returned by `CreateLxProcess`.
-//! 3. Create anonymous pipes as the child's std handles and relay bytes
-//!    between the pipes and the sockets.
-//! 4. `CreateProcessW(..., CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW)`.
-//! 5. Send `LxInitMessageCreateProcessResponse` (with the negated errno on
-//!    failure, and the GUI-application flag when the image subsystem is GUI),
-//!    wait for the process, then send `LxInitMessageExitStatus`.
+//! 3. Launch the process:
+//!    * **Pipe mode** (not a terminal): create anonymous pipes as the child's
+//!      std handles and relay bytes between those pipes and the sockets, then
+//!      `CreateProcessW(..., CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW)`.
+//!    * **ConPTY mode** (`CreatePseudoconsole = true`, i.e. the Linux command
+//!      was started on a tty with a non-zero window size): hand the stdin and
+//!      stdout sockets straight to `CreatePseudoConsole`, pass the pseudoconsole
+//!      to the child through `STARTUPINFOEXW` (`PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`)
+//!      with `EXTENDED_STARTUPINFO_PRESENT`; the child then renders a real
+//!      Windows console over the tty.
+//! 4. Send `LxInitMessageCreateProcessResponse` (with the negated errno on
+//!    failure, and the GUI-application flag when the image subsystem is GUI).
+//! 5. Wait for the process. In ConPTY mode the control socket also carries
+//!    `LxInitMessageWindowSizeChanged` messages while the child runs; each one
+//!    is forwarded to `ResizePseudoConsole`. When the process exits,
+//!    `ClosePseudoConsole` flushes pending output, then send
+//!    `LxInitMessageExitStatus`.
 //!
 //! The worker runs on its own thread so the main interop loop in `launch.rs`
 //! can keep waiting for the Linux process to finish.
 
+use core::ffi::c_void;
 use std::collections::BTreeMap;
 use std::ptr::null_mut;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 use rwsl_core::guid::Guid;
@@ -34,7 +46,11 @@ use crate::win32::*;
 const LX_INIT_MESSAGE_CREATE_PROCESS_UTILITY_VM: u32 = 8;
 const LX_INIT_MESSAGE_EXIT_STATUS: u32 = 9;
 const LX_INIT_MESSAGE_CREATE_PROCESS_RESPONSE: u32 = 11;
+const LX_INIT_MESSAGE_WINDOW_SIZE_CHANGED: u32 = 10;
 const LX_INIT_CREATE_PROCESS_RESULT_FLAG_GUI_APPLICATION: u32 = 0x1;
+
+/// `sizeof(LX_INIT_WINDOW_SIZE_CHANGED)` on x64 (header 16 + rows 2 + columns 2 + padding).
+const WINDOW_SIZE_MESSAGE_SIZE: usize = 20;
 
 /// `HV_GUID_VSOCK_TEMPLATE` from `hvsocket.h`: the vsock port goes in `Data1`.
 const HV_GUID_VSOCK_TEMPLATE: Guid =
@@ -239,6 +255,39 @@ fn current_environment() -> Vec<(String, String)> {
     out
 }
 
+/// Wide strings and the environment block shared by both launch paths
+/// (`CreateProcessW` mutates the command line buffer, hence `cmd_w` is owned
+/// and `as_mut_ptr()` is used at the call site).
+struct ProcessLaunchData {
+    app_w: Vec<u16>,
+    cmd_w: Vec<u16>,
+    cwd_w: Option<Vec<u16>>,
+    env_w: Vec<u16>,
+}
+
+impl ProcessLaunchData {
+    fn new(req: &NtProcessRequest) -> Self {
+        let command_line = format_command_line(&req.args);
+        let merged = merge_environment(&current_environment(), &req.env);
+        Self {
+            app_w: to_wide(&req.filename),
+            cmd_w: to_wide(&command_line),
+            cwd_w: req.cwd.as_ref().map(|c| to_wide(c)),
+            env_w: build_environment_block(&merged),
+        }
+    }
+}
+
+/// Maps a `CreateProcessW` failure to the negated Linux errno sent back to the
+/// guest (same mapping as `interop.cpp`).
+fn create_process_failure_status(error: u32) -> i32 {
+    match error {
+        ERROR_FILE_NOT_FOUND => -LX_ENOENT,
+        ERROR_ELEVATION_REQUIRED => -LX_EACCES,
+        _ => -LX_EINVAL,
+    }
+}
+
 /// True when the PE image has `IMAGE_SUBSYSTEM_WINDOWS_GUI` (2).
 fn is_gui_image(path: &str) -> bool {
     let wide = to_wide(path);
@@ -318,6 +367,11 @@ impl HvSocket {
         }
     }
 
+    /// The raw socket value as a `HANDLE` (used for `CreatePseudoConsole`).
+    fn handle(&self) -> HANDLE {
+        self.raw as HANDLE
+    }
+
     /// Reads up to `buf.len()` bytes; returns 0 on EOF or error.
     fn read(&self, buf: &mut [u8]) -> usize {
         let n = unsafe { recv(self.raw, buf.as_mut_ptr() as *mut i8, buf.len() as i32, 0) };
@@ -326,6 +380,19 @@ impl HvSocket {
         } else {
             n as usize
         }
+    }
+
+    /// Reads exactly `buf.len()` bytes; returns `false` on EOF or error.
+    fn read_exact(&self, buf: &mut [u8]) -> bool {
+        let mut filled = 0usize;
+        while filled < buf.len() {
+            let n = self.read(&mut buf[filled..]);
+            if n == 0 {
+                return false;
+            }
+            filled += n;
+        }
+        true
     }
 
     fn write_all(&self, mut buf: &[u8]) -> bool {
@@ -375,15 +442,29 @@ fn make_inheritable(handle: &OwnedHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Reports a failure from an interop worker on stderr.
+fn report_failure(detail: &str) {
+    if ui_language_is_chinese() {
+        eprintln!("rwsl: Windows 互操作失败: {detail}");
+    } else {
+        eprintln!("rwsl: Windows interop failed: {detail}");
+    }
+}
+
+/// Reports a non-fatal warning from an interop worker on stderr.
+fn report_warning(detail: &str) {
+    if ui_language_is_chinese() {
+        eprintln!("rwsl: 警告: {detail}");
+    } else {
+        eprintln!("rwsl: warning: {detail}");
+    }
+}
+
 /// Handles a `LxInitMessageCreateProcessUtilityVm` message on a worker thread.
 pub fn handle_vm_interop(instance_id: Guid, message: Vec<u8>) {
     thread::spawn(move || {
         if let Err(e) = handle_inner(instance_id, &message) {
-            if ui_language_is_chinese() {
-                eprintln!("rwsl: Windows 互操作失败: {e}");
-            } else {
-                eprintln!("rwsl: Windows interop failed: {e}");
-            }
+            report_failure(&e);
         }
     });
 }
@@ -393,17 +474,75 @@ fn handle_inner(instance_id: Guid, message: &[u8]) -> Result<(), String> {
 
     // The guest is listening on the vsock port; connect the four channels in
     // order: stdin, stdout, stderr, control.
-    let stdin_sock = Arc::new(HvSocket::connect(&instance_id, req.port)?);
-    let stdout_sock = Arc::new(HvSocket::connect(&instance_id, req.port)?);
-    let stderr_sock = Arc::new(HvSocket::connect(&instance_id, req.port)?);
-    let control_sock = Arc::new(HvSocket::connect(&instance_id, req.port)?);
+    let stdin_sock = HvSocket::connect(&instance_id, req.port)?;
+    let stdout_sock = HvSocket::connect(&instance_id, req.port)?;
+    let stderr_sock = HvSocket::connect(&instance_id, req.port)?;
+    let control_sock = HvSocket::connect(&instance_id, req.port)?;
 
-    let command_line = format_command_line(&req.args);
-    let app_w = to_wide(&req.filename);
-    let mut cmd_w = to_wide(&command_line);
-    let cwd_w = req.cwd.as_ref().map(|c| to_wide(c));
-    let merged = merge_environment(&current_environment(), &req.env);
-    let env_w = build_environment_block(&merged);
+    // The guest only sets CreatePseudoconsole when stdin/stdout/stderr are one
+    // tty with a non-zero window size; treat a zero size as "no console".
+    if req.create_pseudoconsole && req.rows > 0 && req.columns > 0 {
+        match create_pseudo_console(&stdin_sock, &stdout_sock, req.columns, req.rows) {
+            Ok(console) => return handle_pseudoconsole(&req, stdin_sock, stdout_sock, stderr_sock, control_sock, console),
+            // `CreatePseudoConsole` can fail on a broken Windows console host
+            // (observed with HRESULT 0x80070006 even for plain pipes). Unlike
+            // wsl.exe, which leaves the guest waiting forever, fall back to
+            // the pipe mode so the .exe still runs.
+            Err(detail) => report_warning(&format!("{detail}; falling back to pipe mode")),
+        }
+    }
+    handle_pipes(&req, stdin_sock, stdout_sock, stderr_sock, control_sock)
+}
+
+/// Creates a pseudoconsole wired to the stdin/stdout sockets. On failure the
+/// inherit flag set on the sockets is cleared again so the pipe-mode fallback
+/// does not leak them into the child process.
+fn create_pseudo_console(stdin_sock: &HvSocket, stdout_sock: &HvSocket, columns: u16, rows: u16) -> Result<Arc<PseudoConsoleState>, String> {
+    // `CreatePseudoConsole` hands the console I/O handles to conhost, so they
+    // must be inheritable (wsl.exe calls SetHandleInheritable on its std
+    // handles before creating the pseudoconsole).
+    let sockets = [stdin_sock, stdout_sock];
+    for sock in sockets {
+        if unsafe { SetHandleInformation(sock.handle(), HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) } == 0 {
+            return Err(format!("SetHandleInformation(socket) failed ({})", unsafe { GetLastError() }));
+        }
+    }
+    let size = COORD { X: columns as i16, Y: rows as i16 };
+    let mut raw_pc: HPCON = null_mut();
+    // Flags = 0: standard creation. `PSEUDOCONSOLE_INHERIT_CURSOR` would make
+    // ConPTY emit a cursor-position query on the output socket and wait for a
+    // reply on the input socket; the Linux tty on the other end is not a
+    // terminal emulator that answers it, so the query could stall startup.
+    let hr = unsafe { CreatePseudoConsole(size, stdin_sock.handle(), stdout_sock.handle(), 0, &mut raw_pc) };
+    if failed(hr) || raw_pc.is_null() {
+        for sock in sockets {
+            unsafe {
+                SetHandleInformation(sock.handle(), HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+        return Err(format!("CreatePseudoConsole failed (HRESULT 0x{:08X})", hr as u32));
+    }
+    Ok(PseudoConsoleState::new(raw_pc))
+}
+
+/// Sends `LX_INIT_PROCESS_EXIT_STATUS` (20 bytes: header + exit code at
+/// offset 16) and half-closes the control socket.
+fn send_exit_status(sock: &HvSocket, exit_code: DWORD) {
+    let mut exit_msg = [0u8; 20];
+    exit_msg[0..4].copy_from_slice(&LX_INIT_MESSAGE_EXIT_STATUS.to_le_bytes());
+    exit_msg[4..8].copy_from_slice(&20u32.to_le_bytes());
+    exit_msg[16..20].copy_from_slice(&(exit_code as i32).to_le_bytes());
+    let _ = sock.write_all(&exit_msg);
+    sock.shutdown_send();
+}
+
+/// Pipe mode: anonymous pipes are the child's std handles and relay threads
+/// pump bytes between the pipes and the Hyper-V sockets.
+fn handle_pipes(req: &NtProcessRequest, stdin_sock: HvSocket, stdout_sock: HvSocket, stderr_sock: HvSocket, control_sock: HvSocket) -> Result<(), String> {
+    let stdin_sock = Arc::new(stdin_sock);
+    let stdout_sock = Arc::new(stdout_sock);
+    let stderr_sock = Arc::new(stderr_sock);
+    let mut launch = ProcessLaunchData::new(req);
 
     // Child stdin: we relay socket[0] → pipe write, child reads pipe read.
     let (stdin_child, stdin_worker) = anonymous_pipe()?;
@@ -473,14 +612,14 @@ fn handle_inner(instance_id: Guid, message: &[u8]) -> Result<(), String> {
     let mut pi = PROCESS_INFORMATION::default();
     let created = unsafe {
         CreateProcessW(
-            app_w.as_ptr(),
-            cmd_w.as_mut_ptr(),
+            launch.app_w.as_ptr(),
+            launch.cmd_w.as_mut_ptr(),
             null_mut(),
             null_mut(),
             1,
             CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-            env_w.as_ptr() as *const _ as *mut _,
-            cwd_w.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            launch.env_w.as_ptr() as *const _ as *mut _,
+            launch.cwd_w.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
             &mut si,
             &mut pi,
         )
@@ -492,12 +631,7 @@ fn handle_inner(instance_id: Guid, message: &[u8]) -> Result<(), String> {
     drop(stderr_child);
 
     if created == 0 {
-        let err = unsafe { GetLastError() };
-        let status = match err {
-            ERROR_FILE_NOT_FOUND => -LX_ENOENT,
-            ERROR_ELEVATION_REQUIRED => -LX_EACCES,
-            _ => -LX_EINVAL,
-        };
+        let status = create_process_failure_status(unsafe { GetLastError() });
         send_create_process_response(&control_sock, status, 0);
         control_sock.shutdown_send();
         return Ok(());
@@ -520,16 +654,214 @@ fn handle_inner(instance_id: Guid, message: &[u8]) -> Result<(), String> {
     }
 
     // Report the exit status, then let the guest drain stdout/stderr.
-    let mut exit_msg = [0u8; 20];
-    exit_msg[0..4].copy_from_slice(&LX_INIT_MESSAGE_EXIT_STATUS.to_le_bytes());
-    exit_msg[4..8].copy_from_slice(&20u32.to_le_bytes());
-    exit_msg[16..20].copy_from_slice(&(exit_code as i32).to_le_bytes());
-    let _ = control_sock.write_all(&exit_msg);
-    control_sock.shutdown_send();
+    send_exit_status(&control_sock, exit_code);
 
     let _ = stdout_relay.join();
     let _ = stderr_relay.join();
     Ok(())
+}
+
+/// ConPTY mode: the child gets a real Windows console backed by a
+/// pseudoconsole. The stdin socket feeds console input and the stdout socket
+/// receives rendered console output directly (no relay threads); the control
+/// socket carries `LxInitMessageWindowSizeChanged` messages which are turned
+/// into `ResizePseudoConsole` calls.
+fn handle_pseudoconsole(
+    req: &NtProcessRequest,
+    _stdin_sock: HvSocket,
+    _stdout_sock: HvSocket,
+    _stderr_sock: HvSocket,
+    control_sock: HvSocket,
+    console: Arc<PseudoConsoleState>,
+) -> Result<(), String> {
+    let Some(raw_pc) = console.raw_handle() else {
+        report_failure("pseudoconsole was already closed");
+        send_create_process_response(&control_sock, -LX_EINVAL, 0);
+        control_sock.shutdown_send();
+        return Ok(());
+    };
+    let mut launch = ProcessLaunchData::new(req);
+
+    let pi = match create_process_with_pseudo_console(raw_pc, &mut launch) {
+        Ok(pi) => pi,
+        Err((status, message)) => {
+            report_failure(&message);
+            drop(console); // closes the pseudoconsole
+            send_create_process_response(&control_sock, status, 0);
+            control_sock.shutdown_send();
+            return Ok(());
+        }
+    };
+    let process = OwnedHandle::new(pi.hProcess).ok_or("CreateProcessW returned no process handle")?;
+    if let Some(thread_handle) = OwnedHandle::new(pi.hThread) {
+        drop(thread_handle);
+    }
+
+    let gui_flag = if is_gui_image(&req.filename) { LX_INIT_CREATE_PROCESS_RESULT_FLAG_GUI_APPLICATION } else { 0 };
+    send_create_process_response(&control_sock, 0, gui_flag);
+
+    // Forward window-size changes from the guest to the pseudoconsole. The
+    // thread is detached: it ends when the guest closes the control socket
+    // (after the interpreter has read the exit status).
+    let control = Arc::new(control_sock);
+    let resize_control = Arc::clone(&control);
+    let resize_console = Arc::clone(&console);
+    thread::spawn(move || watch_pseudoconsole_resize(resize_control, resize_console));
+
+    unsafe {
+        WaitForSingleObject(process.raw(), INFINITE);
+    }
+    let mut exit_code: DWORD = 1;
+    unsafe {
+        GetExitCodeProcess(process.raw(), &mut exit_code);
+    }
+
+    // Closing the pseudoconsole flushes all pending output into the stdout
+    // socket; do it before telling the guest that the process has exited.
+    console.close();
+    send_exit_status(&control, exit_code);
+
+    // `_stdin_sock`, `_stdout_sock` and `_stderr_sock` close as they drop
+    // here, which gives the guest EOF on its std handles.
+    Ok(())
+}
+
+/// Owns a pseudo console handle and serialises access to it between the
+/// process-exit path (`close`) and the resize thread (`resize`).
+struct PseudoConsoleState {
+    raw: Mutex<Option<HPCON>>,
+}
+
+// `HPCON` is a kernel handle; all access goes through the mutex.
+unsafe impl Send for PseudoConsoleState {}
+unsafe impl Sync for PseudoConsoleState {}
+
+impl PseudoConsoleState {
+    fn new(raw: HPCON) -> Arc<Self> {
+        Arc::new(Self { raw: Mutex::new(Some(raw)) })
+    }
+
+    /// The raw handle, or `None` once closed.
+    fn raw_handle(&self) -> Option<HPCON> {
+        *self.raw.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn resize(&self, columns: u16, rows: u16) {
+        let guard = self.raw.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pc) = *guard {
+            let size = COORD { X: columns as i16, Y: rows as i16 };
+            let _ = unsafe { ResizePseudoConsole(pc, size) };
+        }
+    }
+
+    /// Closes the pseudoconsole if it is still open (idempotent).
+    fn close(&self) {
+        let pc = self.raw.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
+        if let Some(pc) = pc {
+            unsafe { ClosePseudoConsole(pc) };
+        }
+    }
+}
+
+impl Drop for PseudoConsoleState {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// Starts a process attached to `pc` through a `STARTUPINFOEXW` attribute list
+/// (`PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE`). Returns `(negated errno, detail)` on failure.
+fn create_process_with_pseudo_console(pc: HPCON, launch: &mut ProcessLaunchData) -> Result<PROCESS_INFORMATION, (i32, String)> {
+    let mut size: usize = 0;
+    unsafe {
+        InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut size);
+    }
+    if size == 0 {
+        return Err((-LX_EINVAL, format!("InitializeProcThreadAttributeList returned no size ({})", unsafe { GetLastError() })));
+    }
+    let mut storage = vec![0usize; size.div_ceil(std::mem::size_of::<usize>())];
+    let list = storage.as_mut_ptr() as *mut c_void;
+    let initialized = unsafe { InitializeProcThreadAttributeList(list, 1, 0, &mut size) };
+    if initialized == 0 {
+        return Err((-LX_EINVAL, format!("InitializeProcThreadAttributeList failed ({})", unsafe { GetLastError() })));
+    }
+
+    let result = (|| {
+        let updated = unsafe {
+            UpdateProcThreadAttribute(
+                list,
+                0,
+                PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                pc,
+                std::mem::size_of::<HPCON>(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if updated == 0 {
+            return Err((-LX_EINVAL, format!("UpdateProcThreadAttribute failed ({})", unsafe { GetLastError() })));
+        }
+
+        let mut si: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+        si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
+        // STARTF_USESTDHANDLES with NULL handles forces the child to take the
+        // console handles of the pseudoconsole. Without the flag (and with all
+        // handles left zero) Windows 11 25H2 copies this process's redirected
+        // std handles into the child, so plain `echo` output bypasses ConPTY
+        // and lands on rwsl's own stdout.
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.lpAttributeList = list;
+        let si_ptr = &mut si as *mut STARTUPINFOEXW as *mut STARTUPINFOW;
+        let mut pi = PROCESS_INFORMATION::default();
+        let created = unsafe {
+            CreateProcessW(
+                launch.app_w.as_ptr(),
+                launch.cmd_w.as_mut_ptr(),
+                null_mut(),
+                null_mut(),
+                0,
+                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT,
+                launch.env_w.as_ptr() as *const _ as *mut _,
+                launch.cwd_w.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                si_ptr,
+                &mut pi,
+            )
+        };
+        if created == 0 {
+            let err = unsafe { GetLastError() };
+            return Err((create_process_failure_status(err), format!("CreateProcessW failed ({err})")));
+        }
+        Ok(pi)
+    })();
+
+    unsafe {
+        DeleteProcThreadAttributeList(list);
+    }
+    result
+}
+
+/// Reads `LxInitMessageWindowSizeChanged` messages from the control socket and
+/// resizes the pseudoconsole. Ends on EOF or on an unexpected message.
+fn watch_pseudoconsole_resize(control: Arc<HvSocket>, console: Arc<PseudoConsoleState>) {
+    let mut msg = [0u8; WINDOW_SIZE_MESSAGE_SIZE];
+    while control.read_exact(&mut msg) {
+        match parse_window_size_change(&msg) {
+            Some((rows, columns)) => console.resize(columns, rows),
+            None => break,
+        }
+    }
+}
+
+/// Parses a `LX_INIT_WINDOW_SIZE_CHANGED` message (20 bytes on x64: header at
+/// 0, `Rows` at 16, `Columns` at 18). Returns `(rows, columns)`.
+fn parse_window_size_change(message: &[u8]) -> Option<(u16, u16)> {
+    if message.len() < WINDOW_SIZE_MESSAGE_SIZE {
+        return None;
+    }
+    if le_u32(message, 0) != LX_INIT_MESSAGE_WINDOW_SIZE_CHANGED || le_u32(message, 4) as usize != WINDOW_SIZE_MESSAGE_SIZE {
+        return None;
+    }
+    Some((le_u16(message, 16), le_u16(message, 18)))
 }
 
 /// Writes `LX_INIT_CREATE_PROCESS_RESPONSE` (sizeof == 40 on x64) to the
@@ -651,5 +983,25 @@ mod tests {
         );
         let block = build_environment_block(&[("A".into(), "1".into())]);
         assert_eq!(block, vec![b'A' as u16, b'=' as u16, b'1' as u16, 0, 0]);
+    }
+
+    #[test]
+    fn parses_window_size_change_messages() {
+        let mut msg = [0u8; 20];
+        msg[0..4].copy_from_slice(&LX_INIT_MESSAGE_WINDOW_SIZE_CHANGED.to_le_bytes());
+        msg[4..8].copy_from_slice(&20u32.to_le_bytes());
+        msg[16..18].copy_from_slice(&40u16.to_le_bytes());
+        msg[18..20].copy_from_slice(&120u16.to_le_bytes());
+        assert_eq!(parse_window_size_change(&msg), Some((40, 120)));
+
+        let mut wrong_type = msg;
+        wrong_type[0..4].copy_from_slice(&LX_INIT_MESSAGE_EXIT_STATUS.to_le_bytes());
+        assert_eq!(parse_window_size_change(&wrong_type), None);
+
+        let mut wrong_size = msg;
+        wrong_size[4..8].copy_from_slice(&24u32.to_le_bytes());
+        assert_eq!(parse_window_size_change(&wrong_size), None);
+
+        assert_eq!(parse_window_size_change(&msg[..16]), None);
     }
 }

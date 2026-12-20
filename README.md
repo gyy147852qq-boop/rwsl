@@ -27,7 +27,7 @@ rwsl (Rust)  ──COM/ILxssUserSession──▶  wslservice.exe ──▶  WSL 
 | 路径 / 尺寸 / 配置文件解析 | C++ | ✅ 用 Rust 重写（`rwsl-core`） |
 | 发行版管理（导出 / 导入 / 版本转换 / 移动 / 扩容 / 压缩 / 稀疏 / 默认用户） | C++（`wsl.exe` 管理命令） | ✅ 用 Rust 重写（`rwsl-service::transfer`，含服务 stderr 的管道中继） |
 | 磁盘挂载（`--mount` / `--unmount`：物理磁盘、VHD/VHDX、分区、挂载选项） | C++（`wsl.exe` 的 `Mount`/`Unmount`） | ✅ 用 Rust 重写（`AttachDisk` / `MountDisk` / `DetachDisk`） |
-| Windows 互操作（在 Linux 里直接执行 `.exe`：从 WSL 2 启动 Windows 进程并中继 stdin/stdout/stderr） | C++（`wsl.exe` 的 `interop.cpp`） | ✅ 用 Rust 重写（`rwsl-service::interop`：Hyper-V socket + `CreateProcessW`） |
+| Windows 互操作（在 Linux 里直接执行 `.exe`：从 WSL 2 启动 Windows 进程并中继 stdin/stdout/stderr） | C++（`wsl.exe` 的 `interop.cpp`） | ✅ 用 Rust 重写（`rwsl-service::interop`：Hyper-V socket + `CreateProcessW`；tty 下走 ConPTY：`CreatePseudoConsole` + `STARTUPINFOEXW` + `ResizePseudoConsole`，不可用时回退管道模式） |
 | 服务端 `wslservice.exe`、WSL 2 轻量虚拟机、Linux 内核、init / relay（guest 侧）、ext4 VHDX | C/C++/Rust 混合 | ❌ 仍由微软组件承担 |
 
 换句话说：**从你的命令行到 WSL 服务之间的一切都是 Rust 写的**；虚拟机、内核和发行版文件系统本身仍由已安装的 WSL 提供。`rwsl` 的定位是 WSL 的"客户端 / 前端"重写，而不是重新发明虚拟机。
@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.4.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.5.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -127,6 +127,15 @@ rwsl -d Ubuntu-24.04 -- /bin/sh -c 'printf "a\nb\n" | /mnt/c/Windows/System32/fi
 rwsl -d Ubuntu-24.04 -- /usr/bin/env WSLENV=FOO FOO=bar /mnt/c/Windows/System32/cmd.exe /c "echo %FOO%"
 ```
 
+**0.5 新增：交互式 tty 下的 ConPTY。** 当 Linux 侧标准输入/输出/错误是同一个 tty 且窗口尺寸非 0 时，guest 的 `binfmt_misc` 会置 `CreatePseudoconsole = true`，`rwsl` 现在会走微软的 ConPTY：`CreatePseudoConsole` 直接接在 stdin/stdout Hyper-V socket 上，子进程通过 `STARTUPINFOEXW` 的 `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` 属性挂到伪控制台，control 通道里的 `LxInitMessageWindowSizeChanged` 转成 `ResizePseudoConsole`，退出时 `ClosePseudoConsole` 刷出剩余输出后再发退出码。交互式程序（如 `cmd.exe`、`powershell.exe`）的 VT 渲染输出（含颜色、光标、清屏和窗口标题）出现在终端流里，stdin 键入、窗口尺寸（`TIOCGWINSZ`）和运行中 resize 都生效。
+
+如果宿主环境的 `CreatePseudoConsole` 不可用（例如在受限的进程树里调用会返回 `HRESULT 0x80070006`，见“已知限制”），`rwsl` 会打印一条警告并自动回退到 0.4 的管道中继，`.exe` 仍能正常运行。
+
+```powershell
+# Linux 侧在 tty 里启动 Windows 程序 → 自动进入 ConPTY 模式
+rwsl -d Ubuntu-24.04 -- python3 -c "import pty,os; os.execvp('/mnt/c/Windows/System32/cmd.exe', ['cmd.exe','/c','echo hi & exit 5'])"
+```
+
 `rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--debug-shell`、`--web-download`、`--import-in-place` 等较重的管理动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
@@ -196,11 +205,14 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 1. **解析消息**：`MESSAGE_HEADER`(16) + `Port`(4) + `LX_INIT_CREATE_NT_PROCESS_COMMON`；注意 `FilenameOffset` 等偏移是相对 `Common` 起始位置（而不是相对消息头或 `Buffer`）的，字符串区从 `Common.Buffer`（`Common` 偏移 25）开始。取到 UTF-8 的 Windows 程序路径、工作目录、参数列表（`CommandLineCount` 个 NUL 分隔串）和环境变量增量（`K=V\0…\0\0`）。
 2. **连接 4 条 Hyper-V socket**：`WSASocketW(AF_HYPERV, SOCK_STREAM, HV_PROTOCOL_RAW)` → 绑定通配地址 → 连接到 `VmId = CreateLxProcess 返回的 InstanceId`、`ServiceId = HV_GUID_VSOCK_TEMPLATE` 且 `Data1 = Port`，依次是 stdin、stdout、stderr、control 四条连接。
-3. **中继**：用匿名管道作子进程的标准句柄，三个线程在管道与 socket 之间搬运数据；Windows 输出写完即 `shutdown(SD_SEND)`，保证 Linux 侧管道能读到 EOF。
-4. **创建进程**：命令行按 MS C 运行时规则加引号；环境块沿用 `BuildEnvironment` 的做法（当前 Windows 环境为底，叠加 Linux 传来的增量，大小写不敏感，空值表示删除，按大写键排序）；`CreateProcessW(..., CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW)`。失败时把 `ERROR_FILE_NOT_FOUND` / `ERROR_ELEVATION_REQUIRED` / 其它映射成 `-ENOENT` / `-EACCES` / `-EINVAL` 填进响应。
-5. **响应与退出码**：在 control socket 上发送 `LX_INIT_CREATE_PROCESS_RESPONSE`（40 字节，含 GUI 子系统标志——通过读取 PE 头的 `Subsystem` 字段判断），等子进程退出（`WaitForSingleObject` + `GetExitCodeProcess`）后发送 `LX_INIT_PROCESS_EXIT_STATUS`（20 字节）。主线程继续等待 Linux 进程的退出状态；Linux 进程的退出码就是 Windows 进程的退出码。
+3. **两种启动方式**：
+   - **管道模式**（非 tty：管道、重定向、非交互命令）：用匿名管道作子进程的标准句柄，三个线程在管道与 socket 之间搬运数据；Windows 输出写完即 `shutdown(SD_SEND)`，保证 Linux 侧管道能读到 EOF。
+   - **ConPTY 模式**（`CreatePseudoconsole = true`，即 Linux 侧的 stdin/stdout/stderr 是同一个 tty 且行列非 0）：把 stdin、stdout 两条 socket 标成可继承后直接交给 `CreatePseudoConsole(size, hInput, hOutput, 0, &hPC)`；起子进程时用 `STARTUPINFOEXW` + `InitializeProcThreadAttributeList`/`UpdateProcThreadAttribute(PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE)`，并以 `EXTENDED_STARTUPINFO_PRESENT` 调 `CreateProcessW`。子进程的 `STARTUPINFO.dwFlags` 设为 `STARTF_USESTDHANDLES`（句柄全为 NULL）——Windows 11 25H2（build 26200）上若不设该标志，当 `rwsl.exe` 自身的 stdout 被重定向到文件时，子进程会继承宿主的文件句柄而不是伪控制台句柄，导致普通 `echo` 绕过 ConPTY 直接写到 `rwsl` 的 stdout（最小 C 复现见第 5 节测试记录）。control socket 由后台线程按 20 字节 `LxInitMessageWindowSizeChanged` 帧读取，解析 `(Rows, Columns)` 后调 `ResizePseudoConsole`；进程退出时先 `ClosePseudoConsole` 把挂起输出刷进 stdout socket，再发退出状态。
+   - `CreatePseudoConsole` 失败（如 `0x80070006`）时清除 socket 的继承标记、打印 `rwsl: 警告: …; falling back to pipe mode` 并回退到管道模式，而不是像 `wsl.exe` 那样让 guest 一直等待。
+4. **创建进程**：命令行按 MS C 运行时规则加引号；环境块沿用 `BuildEnvironment` 的做法（当前 Windows 环境为底，叠加 Linux 传来的增量，大小写不敏感，空值表示删除，按大写键排序）；失败时把 `ERROR_FILE_NOT_FOUND` / `ERROR_ELEVATION_REQUIRED` / 其它映射成 `-ENOENT` / `-EACCES` / `-EINVAL` 填进响应。GUI 子系统的 PE 镜像会带上 `LX_INIT_CREATE_PROCESS_RESULT_FLAG_GUI_APPLICATION`。
+5. **响应与退出码**：在 control socket 上发送 `LX_INIT_CREATE_PROCESS_RESPONSE`（40 字节，含 GUI 标志——通过读取 PE 头的 `Subsystem` 字段判断），等子进程退出（`WaitForSingleObject` + `GetExitCodeProcess`）后发送 `LX_INIT_PROCESS_EXIT_STATUS`（20 字节）。主线程继续等待 Linux 进程的退出状态；Linux 进程的退出码就是 Windows 进程的退出码。
 
-交互式终端下 guest 会置 `CreatePseudoconsole = true` 并期待宿主用 ConPTY 接管；`rwsl` 目前统一走管道中继（`CREATE_NO_WINDOW`），非交互命令、管道和重定向完全正常，但全屏交互式控制台程序（如交互式 `cmd.exe` 窗口）不会进入 ConPTY 模式。
+交互式终端下 guest 会置 `CreatePseudoconsole = true` 时，`rwsl` 走 ConPTY；非 tty 的命令、管道和重定向走管道中继。两条路径的输出格式不同：ConPTY 下终端流是 VT 渲染序列（含清屏、光标和标题转义），Windows 侧程序看到的是真实控制台（`[Console]::WindowWidth/Height` 与 `TIOCGWINSZ` 一致，resize 会实时转发）。
 
 ## 工程结构
 
@@ -217,7 +229,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 58 个单元测试（Linux 上跑 core + cli 共 45 个；Windows 上另含 rwsl-service 的 13 个，其中 4 个是互操作消息解析/命令行格式化/环境合并测试）
+cargo test --workspace          # 共 59 个单元测试（Linux 上跑 core + cli 共 45 个；Windows 上另含 rwsl-service 的 14 个，其中 5 个是互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -228,12 +240,13 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 尚未实现：`--install` / `--update` / `--debug-shell` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd` / `--import-in-place`；
 - `--export --vhd` 与 `--import --vhd` 的代码路径已按 IDL 实现，但在本机测试用小型发行版上，服务端和真实 `wsl.exe --vhd` 一样返回 `WSL_E_EXPORT_FAILED`（疑似依赖该发行版支持 VHD 导出），因此 VHD 路径未在真机成功验证；
-- Windows 互操作的交互式终端路径（`CreatePseudoconsole = true`）目前没有实现 ConPTY 窗口，统一走管道中继；非交互命令、管道、重定向和退出码不受影响；
+- Windows 互操作的 ConPTY 路径需要宿主进程能调用 `CreatePseudoConsole`：在本机用 agent 工具链启动的受限进程树里，该 API（含最小原生 C 程序和系统自带的 `wsl.exe`）一律返回 `HRESULT 0x80070006`（`ERROR_INVALID_HANDLE`），只有 `explorer.exe` 启动的普通桌面进程里才成功；`rwsl` 遇到失败会自动回退到管道中继并打印警告。ConPTY 以 `flags = 0` 创建（不带 `PSEUDOCONSOLE_INHERIT_CURSOR`，避免向无应答的 Linux tty 发光标位置查询）；全屏 TUI 程序（`vim` 等）和中文输入法交互未做真机测试；
 - `ILxssUserSession` 是微软的内部接口，跨 WSL 版本可能变化；本项目按 WSL 3.x（MSI / Store 版）的 IDL 实现，服务端仍是已安装的 WSL，因此只应与它自带的客户端版本配套使用；
 - 已在 Windows 11 25H2（build 26200）+ WSL 3.0.1.0 上对照 `wsl.exe` 与 `wslpath` 真机验证：`-l` / `-l -v` / `-l --running` / `-l -q`（含中文系统下的标题、默认项后缀与英文状态列）、停止状态的发行版首次启动、stdin 管道、stdout/stderr 分离、退出码透传、`--cd` Windows 路径、`-u root` / 不存在的用户报错、`-t` / `--shutdown`、`rwslpath -a -u` / `-w`；
 - 0.2.0 新增管理动词在同一环境真机验证：用自制的 ~4 MB 精简 rootfs 导入两个发行版，`--export` 的 tar 与 `wsl.exe --export` 结果 SHA-256 完全一致（75 个条目逐条一致）；`--export` 到 stdout 管道、`--import` 从 stdin 管道、`--format tar.gz` 导出并导入、`--set-version` 1↔2 往返（WSL 1 下进程正常退出且退出码正确透传）、`--set-default-user`（成功与不存在用户报错）、`--move`（注册表 BasePath 更新且可运行）、`--resize 2TB`、`--compact`、`--set-sparse true/false`（含 `--allow-unsafe` 与共享冲突、非稀疏盘拒绝等与 `wsl.exe` 一致的错误码）全部通过；WSL 1 下原 `WaitForSingleObject` 挂起问题改用 lxbus IOCTL 后修复。其他 WSL 版本未测试。
 - 0.3.0 新增的 `--mount` / `--unmount` 在同一环境真机验证：用一个带 ext4 的 96 MB VHDX 测试，`rwsl --mount <vhdx> --vhd` 成功挂载为 `/mnt/wsl/DWSLrwslmounttestvhdx`（挂载名与 `wsl.exe` 完全一致），在 Ubuntu 内可读写该分区内容；`--name`、`--options ro`（`/proc/mounts` 显示 `ro`，写入被拒）、`--partition 0`、`--bare`（仅附加为块设备，不产生挂载点）、相对路径自动转绝对路径全部通过；`--partition 1`（ENOENT → `Linux error 2`）、`--type bogus`（ENODEV → `Linux error 19`）的退出码与错误号与 `wsl.exe` 一致；`--unmount <vhdx>`（含相对路径与 `ERROR_FILE_NOT_FOUND` 重试）与 `--unmount`（全部卸载）均成功，挂载目录被移除；不存在文件、非管理员挂载 `\\.\PhysicalDrive99`（`0x80040315`）的报错与 `wsl.exe` 对应。物理磁盘的真实挂载（非 VHD）因需要管理员权限未在本机验证。
 - 0.4.0 新增的 Windows 互操作在同一环境真机验证（全部经 `rwsl -d Ubuntu-24.04 -- …` 触发 guest 的 `binfmt_misc`）：`cmd.exe /c "echo interop-ok & exit 7"` 输出 `interop-ok` 且退出码 7 透传；退出码 0 / 5 / 42 / 255 全部原样返回；stdout 与 stderr 分离正确；Linux 管道向 `findstr.exe` 提供 stdin 正常；`cmd.exe /c "dir C:\Windows\System32"` 经 `rwsl` 进入 Linux 管道得到 4976 行并正常 EOF；`WSLENV=FOO FOO=bar` 共享给 `cmd.exe` 输出 `FOO=bar`（未设 `WSLENV` 时不共享，与 `wsl.exe` 一致）；工作目录转换为 Windows 路径 `D:\DoubaoData\chats\2026-12-19\new-chat-5`；中文参数的输出码页表现与 `wsl.exe` 相同。
+- 0.5.0 新增的 ConPTY 路径在同一环境真机验证。由于 agent 进程树里 `CreatePseudoConsole` 不可用（0x80070006），真实 ConPTY 通过 `explorer.exe` 启动批处理来运行 `rwsl.exe`（普通桌面上下文），Linux 侧用 Python `pty.fork()` + `TIOCSWINSZ` 驱动：`echo`（输出 `conpty-ok`、退出码 5 透传）、`stderr`（stdout/stderr 混排）、`size`（`[Console]::WindowWidth/Height` 返回 100/30）、`resize`（运行中把 pty 从 80×24 改为 111×35，子进程读到 111x35）、`input`（1 秒后向 pty master 写 `hello\r\n`，`set /p` 读到 `got:hello`，退出码 3）五个场景全部通过；回退路径也在 agent 进程树下验证（打印 `CreatePseudoConsole failed (HRESULT 0x80070006); falling back to pipe mode` 后 `echo` 场景通过），管道模式互操作回归正常（`echo pipe-ok` + 退出码 7、stderr 输出）。排查中用一个最小 Win32 C 探针确认：当父进程 stdout 被重定向到文件时，若走 ConPTY 的子进程 `STARTUPINFO` 未设 `STARTF_USESTDHANDLES`，Windows 11 25H2 会把父进程的文件句柄复制给它；设置该标志（句柄为 NULL）后输出正确回到伪控制台。
 
 ## 许可
 

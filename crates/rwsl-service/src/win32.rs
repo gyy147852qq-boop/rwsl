@@ -19,6 +19,8 @@ pub type ULONG = u32;
 pub type LPCWSTR = *const u16;
 pub type LPWSTR = *mut u16;
 pub type SOCKET = usize;
+/// `HPCON` from `consoleapi.h`
+pub type HPCON = *mut c_void;
 
 pub const S_OK: HRESULT = 0;
 
@@ -80,6 +82,12 @@ pub const HANDLE_FLAG_INHERIT: u32 = 0x1;
 pub const STARTF_USESTDHANDLES: u32 = 0x100;
 pub const CREATE_UNICODE_ENVIRONMENT: u32 = 0x0000_0400;
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x0008_0000;
+
+// Pseudo console (ConPTY) — Windows 10 1809+
+/// `PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE` = `ProcThreadAttributeValue(22, FALSE, TRUE, FALSE)`
+pub const PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE: usize = 0x0002_0016;
+pub const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
 // AF_HYPERV / Hyper-V sockets (hvsocket.h)
 pub const AF_HYPERV: i32 = 34;
@@ -181,6 +189,14 @@ pub struct STARTUPINFOW {
     pub hStdInput: HANDLE,
     pub hStdOutput: HANDLE,
     pub hStdError: HANDLE,
+}
+
+/// `STARTUPINFOEXW` from `processthreadsapi.h`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct STARTUPINFOEXW {
+    pub StartupInfo: STARTUPINFOW,
+    pub lpAttributeList: *mut c_void,
 }
 
 /// `PROCESS_INFORMATION` from `processthreadsapi.h`.
@@ -335,6 +351,31 @@ extern "system" {
         lpStartupInfo: *mut STARTUPINFOW,
         lpProcessInformation: *mut PROCESS_INFORMATION,
     ) -> BOOL;
+    pub fn InitializeProcThreadAttributeList(
+        lpAttributeList: *mut c_void,
+        dwAttributeCount: DWORD,
+        dwFlags: DWORD,
+        lpSize: *mut usize,
+    ) -> BOOL;
+    pub fn UpdateProcThreadAttribute(
+        lpAttributeList: *mut c_void,
+        dwFlags: DWORD,
+        Attribute: usize,
+        lpValue: *mut c_void,
+        cbSize: usize,
+        lpPreviousValue: *mut c_void,
+        lpReturnSize: *mut usize,
+    ) -> BOOL;
+    pub fn DeleteProcThreadAttributeList(lpAttributeList: *mut c_void);
+    pub fn CreatePseudoConsole(
+        size: COORD,
+        hInput: HANDLE,
+        hOutput: HANDLE,
+        dwFlags: DWORD,
+        phPC: *mut HPCON,
+    ) -> HRESULT;
+    pub fn ResizePseudoConsole(hPC: HPCON, size: COORD) -> HRESULT;
+    pub fn ClosePseudoConsole(hPC: HPCON);
 }
 
 // ---------------------------------------------------------------------------
