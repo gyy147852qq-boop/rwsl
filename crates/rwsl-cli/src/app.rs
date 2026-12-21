@@ -601,7 +601,7 @@ fn cmd_run(o: &cli::Options) -> Result<i32, String> {
     };
 
     let linux_cwd = match &o.cd {
-        Some(cd) => Some(resolve_cd(cd, &session, distro.as_ref())?),
+        Some(cd) => resolve_cd(cd, &session, distro.as_ref())?,
         None => None,
     };
 
@@ -638,9 +638,13 @@ fn cmd_run(o: &cli::Options) -> Result<i32, String> {
 /// (`ERROR_PATH_NOT_FOUND` / `ERROR_DIRECTORY`). `rwsl` performs the same
 /// existence/directory validation up front instead of letting the guest chdir
 /// fail while still exiting 0.
-fn resolve_cd(cd: &str, session: &UserSession, distro: Option<&Guid>) -> Result<String, String> {
+fn resolve_cd(
+    cd: &str,
+    session: &UserSession,
+    distro: Option<&Guid>,
+) -> Result<Option<String>, String> {
     if cd.starts_with('~') || cd.starts_with('/') {
-        return Ok(cd.to_string());
+        return Ok(Some(cd.to_string()));
     }
     let is_windows_path = (cd.len() >= 2 && cd.as_bytes()[1] == b':') || cd.starts_with("\\\\");
     if is_windows_path {
@@ -671,7 +675,17 @@ fn resolve_cd(cd: &str, session: &UserSession, distro: Option<&Guid>) -> Result<
             .map(|c| c.name)
             .unwrap_or_default();
         let ctx = PathContext::new(distro_name, current_directory());
-        return translate(cd, PathMode::ToUnix, true, &ctx).map_err(|e| e.to_string());
+        return match translate(cd, PathMode::ToUnix, true, &ctx) {
+            Ok(path) => Ok(Some(path)),
+            Err(_) => {
+                // wsl.exe prints a non-fatal warning when SetCurrentDirectoryW
+                // accepted the path but wslpath cannot translate it (e.g. a
+                // \\wsl.localhost\<other-distro> path), then starts the process
+                // in the user's home directory with exit code 0.
+                eprintln!("wsl: Failed to translate '{cd}'");
+                Ok(Some("~".to_string()))
+            }
+        };
     }
     Err(format!(
         "--cd: '{cd}' is neither a Linux path (starting with '/' or '~') nor a Windows path"

@@ -14,26 +14,29 @@
 //! | `\\?\C:\Users`                     | `/mnt/c/Users`                 | –                                          |
 //! | `\\wsl.localhost\D\home`           | `/home` (needs `D` = distro)   | –                                          |
 //! | `\\wsl$\D\etc`                     | `/etc`                         | –                                          |
-//! | `\\?\UNC\wsl.localhost\D\proc`     | `/proc`                        | –                                          |
+//! | `\\?\UNC\wsl.localhost\D\proc`     | error                          | –                                          |
 //! | `\\server\share\dir`               | error                          | –                                          |
-//! | `\relative`                        | `/mnt/<cwd-drive>/relative`    | –                                          |
-//! | `/mnt/c/Users/me`                  | –                              | `C:\Users\me`                              |
+//! | `\relative`                        | error                          | –                                          |
+//! | `/mnt/c/Users/me`                  | error (ToUnix input)           | `C:\Users\me`                              |
 //! | `/mnt/c`                           | –                              | `C:\`                                      |
 //! | `/mnt/c/Users/`                    | –                              | `C:\Users\` (trailing slash preserved)     |
 //! | `/home`                            | –                              | `\\wsl.localhost\<distro>\home`            |
 //! | `/mnt/c/../d/x`                    | –                              | `D:\x` (normalised)                        |
 //! | `relative/path`                    | `relative/path`                | `relative\path`                            |
+//! | `` (empty)                         | `.`                            | `.`                                        |
 //!
 //! With `-a` a relative input is first resolved against the current working
 //! directory. With `-m` the Windows result uses `/` instead of `\`.
 //!
 //! Windows→WSL translation canonicalises `.` / `..` components for absolute
-//! Windows paths, accepts extended `\\?\C:\…` and `\\?\UNC\wsl.localhost\…`
-//! prefixes, and validates that `\\wsl.localhost\<distro>` / `\\wsl$\<distro>`
-//! refer to [`PathContext::distro_name`] (the same prefix-boundary check as
-//! `wslpath`). WSL→Windows translation escapes characters that are legal in
-//! Linux names but illegal in NTFS (`\`, `:`, `*`, …) to the `U+F000..U+F07F`
-//! private-use range, and the inverse unescape is applied only for
+//! Windows paths, accepts extended `\\?\C:\…` drive prefixes, and validates
+//! that `\\wsl.localhost\<distro>` / `\\wsl$\<distro>` refer to
+//! [`PathContext::distro_name`] (the same prefix-boundary check as `wslpath`);
+//! `\\?\UNC\…` and root-relative `\foo` / `/foo` inputs are rejected by the
+//! installed `wslpath` 3.0.1.0. WSL→Windows translation escapes characters that
+//! are legal in Linux names but illegal in NTFS (`\`, `:`, `*`, …) to the
+//! `U+F000..U+F07F` private-use range (including literal backslashes in
+//! relative paths), and the inverse unescape is applied only for
 //! `\\wsl.localhost` paths (DrvFs paths keep the escaped spelling, exactly as
 //! `wslpath` does).
 //!
@@ -68,7 +71,11 @@ pub struct PathContext {
 
 impl PathContext {
     pub fn new(distro_name: impl Into<String>, cwd_windows: Option<String>) -> Self {
-        PathContext { cwd_windows, distro_name: distro_name.into(), mount_root: "/mnt/".to_string() }
+        PathContext {
+            cwd_windows,
+            distro_name: distro_name.into(),
+            mount_root: "/mnt/".to_string(),
+        }
     }
 
     pub fn with_mount_root(mut self, root: impl Into<String>) -> Self {
@@ -85,7 +92,10 @@ impl PathContext {
 
     /// Mount root without the trailing slash, as path components: `["mnt"]`.
     fn mount_components(&self) -> Vec<&str> {
-        self.mount_root.split('/').filter(|s| !s.is_empty()).collect()
+        self.mount_root
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect()
     }
 }
 
@@ -105,9 +115,14 @@ impl fmt::Display for PathError {
 impl std::error::Error for PathError {}
 
 /// Translates `input` according to `mode` and `absolute` (`-a`).
-pub fn translate(input: &str, mode: PathMode, absolute: bool, ctx: &PathContext) -> Result<String, PathError> {
-    if input.is_empty() {
-        return Err(PathError { input: input.to_string() });
+pub fn translate(
+    input: &str,
+    mode: PathMode,
+    absolute: bool,
+    ctx: &PathContext,
+) -> Result<String, PathError> {
+    if input.is_empty() && !absolute {
+        return Ok(".".to_string());
     }
     match mode {
         PathMode::ToUnix => to_unix(input, absolute, ctx),
@@ -120,7 +135,9 @@ pub fn translate(input: &str, mode: PathMode, absolute: bool, ctx: &PathContext)
 // ---------------------------------------------------------------------------
 
 fn to_unix(input: &str, absolute: bool, ctx: &PathContext) -> Result<String, PathError> {
-    let err = || PathError { input: input.to_string() };
+    let err = || PathError {
+        input: input.to_string(),
+    };
 
     // \\wsl$\<distro>\<path>, \\wsl.localhost\<distro>\<path>,
     // \\?\UNC\wsl.localhost\<distro>\<path> and forward-slash variants.
@@ -162,25 +179,10 @@ fn to_unix(input: &str, absolute: bool, ctx: &PathContext) -> Result<String, Pat
         return Err(err());
     }
 
-    // Leading separator (single): drive-rooted on the current drive.
-    // Also covers POSIX-looking inputs such as "/mnt/c/x" — on Windows those
-    // are root-relative paths on the current drive, and so is the output of
-    // the real wslpath ("/mnt/<cwd-drive>/mnt/c/x").
+    // Root-relative paths (single leading `\` or `/`) and other UNC paths
+    // are rejected by the real wslpath in 3.0.1.0.
     if path.starts_with('\\') || path.starts_with('/') {
-        if path.starts_with("\\\\") || path.starts_with("//") {
-            // Other UNC paths (\\server\share) are not translatable.
-            return Err(err());
-        }
-        let drive = cwd_drive(ctx).ok_or_else(err)?.to_ascii_lowercase();
-        let (comps, trailing) = normalize_windows_rest(&path[1..]);
-        let mut out = format!("{}{}/", ctx.mount_root, drive);
-        if !comps.is_empty() {
-            out.push_str(&comps.join("/"));
-            if trailing {
-                out.push('/');
-            }
-        }
-        return Ok(out);
+        return Err(err());
     }
 
     // Relative path.
@@ -222,7 +224,10 @@ fn wsl_unc_to_unix(rest: &str, ctx: &PathContext) -> Option<String> {
 
 fn is_drive_absolute(path: &str) -> bool {
     let bytes = path.as_bytes();
-    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/')
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
 }
 
 fn strip_wsl_unc(input: &str) -> Option<&str> {
@@ -231,8 +236,6 @@ fn strip_wsl_unc(input: &str) -> Option<&str> {
         "\\\\wsl.localhost\\",
         "//wsl$/",
         "//wsl.localhost/",
-        "\\\\?\\UNC\\wsl$\\",
-        "\\\\?\\UNC\\wsl.localhost\\",
     ] {
         if let Some(rest) = strip_prefix_ignore_ascii_case(input, prefix) {
             return Some(rest);
@@ -246,17 +249,6 @@ fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a st
     let pb = prefix.as_bytes();
     if sb.len() >= pb.len() && sb[..pb.len()].eq_ignore_ascii_case(pb) {
         Some(&s[pb.len()..])
-    } else {
-        None
-    }
-}
-
-fn cwd_drive(ctx: &PathContext) -> Option<char> {
-    let cwd = ctx.cwd_windows.as_deref()?;
-    let mut chars = cwd.chars();
-    let first = chars.next()?;
-    if first.is_ascii_alphabetic() && chars.next() == Some(':') {
-        Some(first)
     } else {
         None
     }
@@ -311,8 +303,7 @@ fn join_windows(base: &str, relative: &str) -> String {
 /// ASCII characters that are legal in NTFS names. Slashes are handled as path
 /// separators separately; 0x7F is legal in WSL's table.
 fn is_ntfs_legal_ascii(b: u8) -> bool {
-    matches!(b, 0x20..=0x7F)
-        && !matches!(b, b'"' | b'*' | b'<' | b'>' | b'?' | b'|' | b':' | b'\\')
+    matches!(b, 0x20..=0x7F) && !matches!(b, b'"' | b'*' | b'<' | b'>' | b'?' | b'|' | b':' | b'\\')
 }
 
 /// Escapes one path component for the NT namespace: illegal ASCII characters
@@ -324,7 +315,10 @@ fn escape_component(component: &str) -> String {
         if ch.is_ascii() {
             let b = ch as u8;
             if !is_ntfs_legal_ascii(b) {
-                out.push(char::from_u32(0xF000 + u32::from(b)).expect("private-use escape is a valid scalar"));
+                out.push(
+                    char::from_u32(0xF000 + u32::from(b))
+                        .expect("private-use escape is a valid scalar"),
+                );
                 continue;
             }
         }
@@ -355,9 +349,20 @@ fn unescape_component(component: &str) -> String {
 // WSL → Windows
 // ---------------------------------------------------------------------------
 
-fn to_windows(input: &str, mode: PathMode, absolute: bool, ctx: &PathContext) -> Result<String, PathError> {
-    let err = || PathError { input: input.to_string() };
-    let sep = if mode == PathMode::ToWindowsSlash { "/" } else { "\\" };
+fn to_windows(
+    input: &str,
+    mode: PathMode,
+    absolute: bool,
+    ctx: &PathContext,
+) -> Result<String, PathError> {
+    let err = || PathError {
+        input: input.to_string(),
+    };
+    let sep = if mode == PathMode::ToWindowsSlash {
+        "/"
+    } else {
+        "\\"
+    };
 
     let mut path = input.to_string();
     if absolute && !path.starts_with('/') {
@@ -367,12 +372,65 @@ fn to_windows(input: &str, mode: PathMode, absolute: bool, ctx: &PathContext) ->
             Some(cwd) => to_unix(cwd, false, ctx)?,
             None => return Err(err()),
         };
-        path = format!("{}/{}", cwd.trim_end_matches('/'), path.trim_start_matches("./"));
+        path = format!(
+            "{}/{}",
+            cwd.trim_end_matches('/'),
+            path.trim_start_matches("./")
+        );
     }
 
     if !path.starts_with('/') {
-        // Relative WSL path: only the separators change.
-        return Ok(path.replace('/', sep));
+        // Relative WSL path: normalise `.` / `..` and duplicate separators,
+        // escape NTFS-illegal characters (including literal backslashes), and
+        // resolve paths that point at the cwd or escape above it against the
+        // Windows cwd translated to its WSL path.
+        let mut trailing = path.ends_with('/');
+        let mut comps: Vec<&str> = Vec::new();
+        let mut only_dots = true;
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    only_dots = false;
+                    if matches!(comps.last(), Some(last) if *last != "..") {
+                        comps.pop();
+                    } else {
+                        comps.push("..");
+                    }
+                }
+                other => {
+                    only_dots = false;
+                    comps.push(other);
+                }
+            }
+        }
+        if comps.first() == Some(&"..") || (comps.is_empty() && only_dots) {
+            if let Some(cwd) = &ctx.cwd_windows {
+                let cwd_unix = to_unix(cwd, false, ctx)?;
+                let joined = if comps.is_empty() {
+                    cwd_unix
+                } else {
+                    format!("{}/{}", cwd_unix.trim_end_matches('/'), comps.join("/"))
+                };
+                let mut out = to_windows(&joined, mode, false, ctx)?;
+                if trailing && !out.ends_with(sep) {
+                    out.push_str(sep);
+                }
+                return Ok(out);
+            }
+        }
+        if comps.is_empty() {
+            return Ok(".".to_string());
+        }
+        let suffix = comps
+            .iter()
+            .map(|c| escape_component(c))
+            .collect::<Vec<_>>()
+            .join(sep);
+        if !only_dots && path.ends_with("/.") {
+            trailing = true;
+        }
+        return Ok(format!("{suffix}{}", if trailing { sep } else { "" }));
     }
 
     let trailing = path.ends_with('/');
@@ -382,7 +440,10 @@ fn to_windows(input: &str, mode: PathMode, absolute: bool, ctx: &PathContext) ->
     // /mnt/<letter>[/…] → X:\… or X:/…
     let mount = ctx.mount_components();
     if comps.len() > mount.len()
-        && comps[..mount.len()].iter().zip(mount.iter()).all(|(a, b)| a.eq_ignore_ascii_case(b))
+        && comps[..mount.len()]
+            .iter()
+            .zip(mount.iter())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
         && comps[mount.len()].len() == 1
         && comps[mount.len()].as_bytes()[0].is_ascii_alphabetic()
     {
@@ -392,21 +453,35 @@ fn to_windows(input: &str, mode: PathMode, absolute: bool, ctx: &PathContext) ->
             return Ok(format!("{drive}:{sep}"));
         }
         let suffix = join_escaped(rest, sep);
-        return Ok(format!("{drive}:{sep}{suffix}{}", if trailing { sep } else { "" }));
+        return Ok(format!(
+            "{drive}:{sep}{suffix}{}",
+            if trailing { sep } else { "" }
+        ));
     }
 
     // Everything else lives under \\wsl.localhost\<distro>\…
-    let host_prefix = if mode == PathMode::ToWindowsSlash { "//wsl.localhost/" } else { "\\\\wsl.localhost\\" };
+    let host_prefix = if mode == PathMode::ToWindowsSlash {
+        "//wsl.localhost/"
+    } else {
+        "\\\\wsl.localhost\\"
+    };
     let distro = &ctx.distro_name;
     if comps.is_empty() {
         return Ok(format!("{host_prefix}{distro}{sep}"));
     }
     let suffix = join_escaped(&comps, sep);
-    Ok(format!("{host_prefix}{distro}{sep}{suffix}{}", if trailing { sep } else { "" }))
+    Ok(format!(
+        "{host_prefix}{distro}{sep}{suffix}{}",
+        if trailing { sep } else { "" }
+    ))
 }
 
 fn join_escaped(components: &[String], sep: &str) -> String {
-    components.iter().map(|c| escape_component(c)).collect::<Vec<_>>().join(sep)
+    components
+        .iter()
+        .map(|c| escape_component(c))
+        .collect::<Vec<_>>()
+        .join(sep)
 }
 
 /// Splits an absolute POSIX path into normalised components.
@@ -480,8 +555,21 @@ mod tests {
         assert_eq!(u("\\\\?\\C:\\Users"), "/mnt/c/Users");
         assert_eq!(u("\\\\?\\C:\\Users\\"), "/mnt/c/Users/");
         assert_eq!(u("\\\\?\\D:\\a\\..\\b"), "/mnt/d/b");
-        assert_eq!(u("\\\\?\\UNC\\wsl.localhost\\Ubuntu-24.04\\proc\\stat"), "/proc/stat");
-        assert_eq!(u("\\\\?\\UNC\\wsl$\\Ubuntu-24.04\\root"), "/root");
+        // The installed wslpath 3.0.1.0 rejects extended UNC paths.
+        assert!(translate(
+            "\\\\?\\UNC\\wsl.localhost\\Ubuntu-24.04\\proc\\stat",
+            PathMode::ToUnix,
+            false,
+            &ctx()
+        )
+        .is_err());
+        assert!(translate(
+            "\\\\?\\UNC\\wsl$\\Ubuntu-24.04\\root",
+            PathMode::ToUnix,
+            false,
+            &ctx()
+        )
+        .is_err());
         assert!(translate("\\\\?\\UNC\\server\\share", PathMode::ToUnix, false, &ctx()).is_err());
         assert!(translate("\\\\?\\Garbage", PathMode::ToUnix, false, &ctx()).is_err());
     }
@@ -494,7 +582,10 @@ mod tests {
         assert_eq!(u("\\\\wsl$\\Ubuntu-24.04"), "/");
         assert_eq!(u("\\\\wsl.localhost\\Ubuntu-24.04\\"), "/");
         assert_eq!(u("\\\\wsl.localhost\\ubuntu-24.04\\root"), "/root");
-        assert_eq!(u("\\\\wsl.localhost\\Ubuntu-24.04\\proc\\..\\etc\\"), "/etc/");
+        assert_eq!(
+            u("\\\\wsl.localhost\\Ubuntu-24.04\\proc\\..\\etc\\"),
+            "/etc/"
+        );
     }
 
     #[test]
@@ -519,19 +610,25 @@ mod tests {
 
     #[test]
     fn other_unc_and_drive_relative_are_rejected() {
-        assert_eq!(translate("\\\\server\\share\\dir", PathMode::ToUnix, false, &ctx()), Err(PathError { input: "\\\\server\\share\\dir".into() }));
+        assert_eq!(
+            translate("\\\\server\\share\\dir", PathMode::ToUnix, false, &ctx()),
+            Err(PathError {
+                input: "\\\\server\\share\\dir".into()
+            })
+        );
         assert!(translate("C:relative", PathMode::ToUnix, false, &ctx()).is_err());
         // A bare "C:" is treated as a plain relative name by wslpath.
         assert_eq!(u("C:"), "C:");
     }
 
     #[test]
-    fn root_relative_uses_cwd_drive() {
-        assert_eq!(u("\\relative"), "/mnt/d/relative");
-        assert_eq!(u("\\foo\\..\\bar\\"), "/mnt/d/bar/");
-        // Linux-looking inputs are root-relative on the current drive, exactly
-        // like the real wslpath: "/mnt/c/x" => "/mnt/<cwd-drive>/mnt/c/x".
-        assert_eq!(u("/mnt/c/Users"), "/mnt/d/mnt/c/Users");
+    fn root_relative_paths_are_rejected() {
+        for bad in ["\\relative", "\\foo\\..\\bar\\", "/mnt/c/Users", "/Windows"] {
+            assert!(
+                translate(bad, PathMode::ToUnix, false, &ctx()).is_err(),
+                "expected error for {bad}"
+            );
+        }
     }
 
     #[test]
@@ -541,10 +638,26 @@ mod tests {
         assert_eq!(u("foo\\"), "foo/");
         assert_eq!(u("a\\\\b"), "a/b");
         assert_eq!(u("."), ".");
+        assert_eq!(u(""), ".");
         assert_eq!(u_abs("foo\\bar"), "/mnt/d/DoubaoData/work/foo/bar");
         assert_eq!(u_abs("..\\other"), "/mnt/d/DoubaoData/other");
+        assert_eq!(u_abs(""), "/mnt/d/DoubaoData/work/");
         assert_eq!(w("relative/path"), "relative\\path");
         assert_eq!(m("relative/path"), "relative/path");
+        assert_eq!(w(""), ".");
+        assert_eq!(m(""), ".");
+        // Relative -w normalises dot segments, duplicate separators and
+        // trailing slashes, and escapes literal backslashes for NTFS.
+        assert_eq!(w("a//b"), "a\\b");
+        assert_eq!(w("./x"), "x");
+        assert_eq!(w("a/../b"), "b");
+        assert_eq!(w("a/b/../"), "a\\");
+        assert_eq!(w("a/../"), ".");
+        assert_eq!(w("a\\b"), "a\u{f05c}b");
+        // `.` / paths above cwd resolve against the current Windows directory.
+        assert_eq!(w("."), "D:\\DoubaoData\\work");
+        assert_eq!(w("./"), "D:\\DoubaoData\\work\\");
+        assert_eq!(w("../x"), "D:\\DoubaoData\\x");
     }
 
     #[test]
@@ -573,7 +686,10 @@ mod tests {
     fn unix_other_paths_to_wsl_unc() {
         assert_eq!(w("/home"), "\\\\wsl.localhost\\Ubuntu-24.04\\home");
         assert_eq!(m("/home"), "//wsl.localhost/Ubuntu-24.04/home");
-        assert_eq!(w("/mnt/wsl/share"), "\\\\wsl.localhost\\Ubuntu-24.04\\mnt\\wsl\\share");
+        assert_eq!(
+            w("/mnt/wsl/share"),
+            "\\\\wsl.localhost\\Ubuntu-24.04\\mnt\\wsl\\share"
+        );
         assert_eq!(w("/tmp/"), "\\\\wsl.localhost\\Ubuntu-24.04\\tmp\\");
         assert_eq!(m("/tmp/"), "//wsl.localhost/Ubuntu-24.04/tmp/");
         assert_eq!(w("/proc/1/"), "\\\\wsl.localhost\\Ubuntu-24.04\\proc\\1\\");
@@ -585,14 +701,23 @@ mod tests {
     fn absolute_unix_relative_input_uses_windows_cwd() {
         // cwd D:\DoubaoData\work -> /mnt/d/DoubaoData/work
         assert_eq!(w_abs("sub/dir"), "D:\\DoubaoData\\work\\sub\\dir");
-        assert_eq!(w_abs("/home/me"), "\\\\wsl.localhost\\Ubuntu-24.04\\home\\me");
+        assert_eq!(
+            w_abs("/home/me"),
+            "\\\\wsl.localhost\\Ubuntu-24.04\\home\\me"
+        );
     }
 
     #[test]
     fn custom_mount_root_is_respected() {
         let c = ctx().with_mount_root("/win");
-        assert_eq!(translate("C:\\Users", PathMode::ToUnix, false, &c).unwrap(), "/win/c/Users");
-        assert_eq!(translate("/win/d/x", PathMode::ToWindows, false, &c).unwrap(), "D:\\x");
+        assert_eq!(
+            translate("C:\\Users", PathMode::ToUnix, false, &c).unwrap(),
+            "/win/c/Users"
+        );
+        assert_eq!(
+            translate("/win/d/x", PathMode::ToWindows, false, &c).unwrap(),
+            "D:\\x"
+        );
     }
 
     #[test]
@@ -601,14 +726,28 @@ mod tests {
         let literal = "wslpath_foo\\:：？｜bar";
         // WSL path -> Windows escapes characters that NTFS forbids.
         assert_eq!(w(&format!("/mnt/c/{literal}")), format!("C:\\{escaped}"));
-        assert_eq!(w(&format!("/data/{literal}")), format!("\\\\wsl.localhost\\Ubuntu-24.04\\data\\{escaped}"));
+        assert_eq!(
+            w(&format!("/data/{literal}")),
+            format!("\\\\wsl.localhost\\Ubuntu-24.04\\data\\{escaped}")
+        );
         // DrvFs Windows -> WSL keeps the escaped spelling (text-based mapping).
         assert_eq!(u(&format!("C:\\{escaped}")), format!("/mnt/c/{escaped}"));
         // \\wsl.localhost Windows -> WSL unescapes.
-        assert_eq!(u(&format!("\\\\wsl.localhost\\Ubuntu-24.04\\data\\{escaped}")), format!("/data/{literal}"));
+        assert_eq!(
+            u(&format!("\\\\wsl.localhost\\Ubuntu-24.04\\data\\{escaped}")),
+            format!("/data/{literal}")
+        );
         // All NTFS-illegal ASCII characters use U+F000 + byte.
-        assert_eq!(escape_component("a*b?c\"d<e>f|g:h\\i"), "a\u{f02a}b\u{f03f}c\u{f022}d\u{f03c}e\u{f03e}f\u{f07c}g\u{f03a}h\u{f05c}i");
-        assert_eq!(unescape_component("a\u{f02a}b\u{f03f}c\u{f022}d\u{f03c}e\u{f03e}f\u{f07c}g\u{f03a}h\u{f05c}i"), "a*b?c\"d<e>f|g:h\\i");
+        assert_eq!(
+            escape_component("a*b?c\"d<e>f|g:h\\i"),
+            "a\u{f02a}b\u{f03f}c\u{f022}d\u{f03c}e\u{f03e}f\u{f07c}g\u{f03a}h\u{f05c}i"
+        );
+        assert_eq!(
+            unescape_component(
+                "a\u{f02a}b\u{f03f}c\u{f022}d\u{f03c}e\u{f03e}f\u{f07c}g\u{f03a}h\u{f05c}i"
+            ),
+            "a*b?c\"d<e>f|g:h\\i"
+        );
         // A private-use code point that does not map to an illegal character
         // is left untouched.
         assert_eq!(unescape_component("\u{f020}\u{f041}"), "\u{f020}\u{f041}");

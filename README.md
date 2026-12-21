@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.16.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.17.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -171,7 +171,7 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 
 - **`rwslpath` 路径转换按 WSL 测试集对齐**（对照 `microsoft/WSL/test/linux/unit_tests/wslpath.c`）：
   - 绝对 Windows 路径规范化 `.` / `..` 与重复分隔符：`C:\Windows\..\Users` → `/mnt/c/Users`，`C:\Foo\` → `/mnt/c/Foo/`；相对路径仍只转换分隔符（`relative\path` → `relative/path`，`foo\` → `foo/`）。
-  - 支持扩展长度前缀 `\\?\C:\Users` → `/mnt/c/Users` 和 `\\?\UNC\wsl.localhost\<distro>\proc` → `/proc`。
+  - 支持扩展长度前缀 `\\?\C:\Users` → `/mnt/c/Users`；本机 `wslpath` 3.0.1.0 不接受 `\\?\UNC\wsl.localhost\...`（0.17 起按实机拒绝）。
   - `\\wsl.localhost\<distro>` / `\\wsl$\<distro>` 校验 distro 与当前发行版名一致（不区分大小写且要求前缀边界）：其他发行版、仅前缀相同的名称（如 `Ubuntu-24.04-other`）以及空的 distro 均报 `wslpath: <输入>`，不再静默映射到当前发行版。
   - WSL → Windows 保留尾部分隔符：`/mnt/c/Users/` → `C:\Users\`、`/proc/1/` → `\\wsl.localhost\Ubuntu-24.04\proc\1\`（盘符根 `/mnt/c/` 仍为 `C:\`，不会出现双斜杠）。
   - 采用 WSL 的 NTFS 转义约定：Linux 文件名中的 NTFS 非法 ASCII 字符映射到 `U+F000 + 字节`（`\` → `U+F05C`、`:` → `U+F03A`，以及 `* ? " < > |` 与控制字符）；Windows → WSL 时仅 `\\wsl.localhost` 路径做反转义，DrvFs 路径按 `wslpath` 语义保留转义拼写。
@@ -182,6 +182,16 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **`rwsl --debug-shell`**：按 `WslClient.cpp::RunDebugShell()` 的流程实现——用当前进程令牌取用户 SID（`OpenProcessToken` + `GetTokenInformation(TokenUser)` + `ConvertSidToStringSidW`），打开 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\DebugShell` 读取以 SID 为值名的命名管道路径，再 `CreateFileW` 以 `SECURITY_SQOS_PRESENT`（匿名 SQOS）连接；成功后先写一个 `\n`（agetty 需要 LF 才打印提示符），进入 `ConsoleGuard` 交互模式，独立线程把 stdin 中继到管道、主线程把管道中继到 stdout，断开时补一个换行并恢复控制台。与 `wsl.exe` 一致，`--debug-shell` 之后的参数全部忽略（`rwsl --debug-shell x`、`--debug-shell --help` 等都直接尝试连接），`--debug-shell=…` 形式按无效选项拒绝。非管理员时打印 `运行调试 shell 需要以管理员身份运行 rwsl.exe。` 到 stdout 并以 1 退出；`AllowDebugShell=0` 策略与 `DebugShell` 键缺失/访问被拒的原始错误码分别处理。
 - **`-e` / `--exec` 边界**：`-e` / `--exec` 后面没有任何 token 时在解析阶段报错（对应 `wsl.exe` 的 `Wsl/E_INVALIDARG`）；`-e ""` 与 `wsl.exe` 一样无输出并退出 0；`-e "" x` 这种空命令名带参数的形式被拒绝（`Wsl/Service/E_INVALIDARG`）。
 - **`--shell-type` 严格校验**：只接受精确小写 `none` / `standard` / `login`，`noprofile` 与任意大小写变体（`STANDARD`、`Login` 等）在解析阶段拒绝；`--shell-type none` 不带命令在连接服务前被拒绝；`--shell-type=…` 等号写法按无效选项拒绝（与 `wsl.exe` 实测一致）。
+
+### `wslpath` / `--cd` 边界修正（0.17 新增）
+
+按本机 `wsl.exe` 3.0.1.0 与真实 `wslpath` 实测补齐路径边界：
+
+- **空路径**：`rwslpath ""`、`rwslpath -u ""`、`rwslpath -w ""`、`rwslpath -m ""` 输出 `.` 并退出 0（此前报 `wslpath:` 错误）；`-a ""` 仍按当前目录解析。
+- **拒绝根相对与扩展 UNC**：`-u` 输入单个 `\foo` 或 `/mnt/c/...` 按真实 `wslpath` 报 `wslpath: <输入>` 并退出 1（不再按当前盘符拼成 `/mnt/<盘符>/...`）；`\\?\UNC\...` 同样被拒绝（普通 `\\wsl$\...` / `\\wsl.localhost\...` 与 `\\?\C:\...` 仍支持）。
+- **相对 `-w` / `-m` 规范化**：`a//b` → `a\b`、`./x` → `x`、`a/../b` → `b`、`a/b/../` → `a\`、`a/b//` → `a\b\`；相对路径中的字面反斜杠按 NTFS 规则转义为 `U+F05C`（`a\b` → `a\uf05cb`）；`.`、`./` 与越过当前目录的 `../x` 按当前 Windows 目录对应的 WSL 路径解析。
+- **`--cd` UNC 翻译失败回退**：`--cd \\wsl$\<其他已存在发行版>\...` 或 `--cd \\?\UNC\...` 在 Windows 侧路径存在但 `wslpath` 无法翻译时，打印 `wsl: Failed to translate '<路径>'` 后从所选用户的主目录启动并退出 0（`-u root` 对应 `/root`），与 `wsl.exe` 一致；不存在的发行版/目录仍报错。
+- 已知限制不变：独立 `rwslpath` 不访问 guest，仍不跟随 Linux 符号链接（真实 `wslpath -w` / `-m` 会 `realpath(3)` 解析）。
 
 ### 列表/状态优先级与组合修正（0.16 新增）
 
@@ -205,7 +215,7 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 对照 `WslClient.cpp::ChangeDirectory` 与本机 `wsl.exe` 3.0.1.0 实测：
 
 - **Windows 路径前置校验**：`wsl.exe` 对不以 `/` 或 `~` 开头的 `--cd` 视为 Windows 路径，要求绝对路径（驱动器的 `X:\` / `X:/` 或 UNC 的 `\\…`），并调用 `SetCurrentDirectoryW` 检查目录存在；不存在报 `ERROR_PATH_NOT_FOUND`（系统找不到指定的路径），普通文件报 `ERROR_DIRECTORY`（目录名称无效），`C:Windows` 这类驱动器相对路径报 `E_INVALIDARG`。此前 `rwsl` 不校验就直接交给 guest，导致 Windows 路径不存在时 guest `chdir` 失败但 `rwsl` 仍以 0 退出；0.14 起在 Windows 侧先校验，失败时以 1 退出并给出清晰错误。
-- **UNC 路径按实际所选发行版校验**：`--cd \\wsl.localhost\<发行版>\…` 的发行版名校验现在使用本次 `-d` / `--distribution-id` 选中的发行版（未指定时用默认发行版），而不是总是用默认发行版；其他发行版或仅前缀相同的名称仍被拒绝。
+- **UNC 路径按实际所选发行版校验**：`--cd \\wsl.localhost\<发行版>\…` 的发行版名校验现在使用本次 `-d` / `--distribution-id` 选中的发行版（未指定时用默认发行版），而不是总是用默认发行版；其他发行版或仅前缀相同的名称仍被拒绝。（0.17 起与 `wsl.exe` 对齐：若 Windows 侧路径存在但翻译失败，则打印 `Failed to translate` 警告并以默认用户主目录启动、退出 0；不存在的发行版仍报错。）
 - **保持原有行为**：Linux 路径（`/…` 与 `~…`）原样传给 guest，路径不存在时与 `wsl.exe` 一样记录 `chdir(...) failed` 并回退到 `/` 且退出 0；相对路径（`.`、`sub`）和驱动器相对路径（`C:Windows`）在客户端拒绝；`C:/Windows/`、`\\?\C:\Windows`、`\\wsl.localhost\Ubuntu-24.04\tmp` 可正常转换并在 guest 中进入对应目录。
 
 ### 单值动词尾随参数与版本号解析修正（0.13 新增）
@@ -284,7 +294,7 @@ ILxssUserSession      3 CreateInstance    …            15 EnumerateDistributio
 
 ### 4. `rwsl-core`（跨平台，纯 Rust，可在任何系统上跑测试）
 
-- `wslpath`：Windows ↔ WSL 路径转换，含 `\\wsl$\` / `\\wsl.localhost\`（distro 名校验）、`\\?\C:` / `\\?\UNC\` 扩展前缀、`/mnt/<盘符>`、`.`/`..` 归一化、尾部分隔符保留、NTFS 非法字符 `U+F000..U+F07F` 转义/反转义与相对路径规则，对齐 `microsoft/WSL` 的 `wslpath` 单元测试集；
+- `wslpath`：Windows ↔ WSL 路径转换，含 `\\wsl$\` / `\\wsl.localhost\`（distro 名校验）、`\\?\C:` 扩展前缀（`\\?\UNC\…` 与根相对 `\foo` / `/foo` 按 `wslpath` 3.0.1.0 拒绝）、`/mnt/<盘符>`、`.`/`..` 归一化、尾部分隔符保留、NTFS 非法字符 `U+F000..U+F07F` 转义/反转义与相对路径规则，对齐 `microsoft/WSL` 的 `wslpath` 单元测试集；
 - `guid`：Win32 `GUID` 内存布局与文本互转，及 `CLSID_/IID_` 常量；
 - `distro`：`LxssDistributionState`、`LXSS_DISTRO_FLAGS_*` 与列表标签；
 - `config`：`.wslconfig`（`[wsl2]`、`[experimental]`…）与 `/etc/wsl.conf`（`[boot]`、`[automount]`、`[network]`、`[interop]`、`[user]`）解析；
@@ -390,6 +400,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.15.0 的空字符串选项值在同一环境实测对照（`wsl.exe` 3.0.1.0 vs `rwsl` 0.15.0 debug 二进制）：`wsl -d "" -- id` → 分发不存在，`rwsl -d "" -- id` → `GetDistributionId failed (0x80070057)` 退出 1；`wsl -u "" -- id` → “找不到用户 / WSL_E_USER_NOT_FOUND”，`rwsl -u "" -- id` → `the specified user does not exist inside the distribution` 退出 1（修复了此前空用户名被 COM 当作默认用户、以 ubuntu 身份成功执行的偏差）；`wsl --cd "" -- pwd` / `--shell-type "" -- echo hi` / `--distribution-id "" -- id` 均报参数错误，`rwsl` 对应 `--cd ""` 路径错误、`--shell-type ""` 无效外壳类型、`--distribution-id ""` 无效 GUID，均退出 1；`wsl --set-default ""` / `--export "" out.tar` / `--manage "" --compact` 均进入服务层报错，`rwsl` 同样进入服务层退出 1 且 `--status` 确认默认发行版仍为 Ubuntu-24.04；`rwsl -u ubuntu -- id -un` 输出 `ubuntu` 退出 0。
 
 - 0.16.0 的列表/状态组合在同一环境对照 `wsl.exe` 3.0.1.0 实测：`wsl --status --help` / `--status --version` 输出状态并退出 0，`wsl --version --help` / `-v --help` / `--version --status` 输出版本并退出 0；`wsl -l --running -v` 与 `-l -v --running` 输出含 Stopped 发行版的完整详细表；`wsl -l -q -v` / `-l -qv` / `-l -vq` / `-l --running -qv` 打印帮助并退出 -1；`rwsl` 0.16.0 debug 二进制逐项对齐（状态/版本立即生效、`-l --running -v` 显示全部详细表格、`-l --running -q` 仅运行中名称、quiet+verbose 帮助 + -1），`cargo test --workspace` 96 个测试通过、clippy 无警告。
+
+- 0.17.0 的 `rwslpath` / `--cd` 边界在同一环境对照 `wsl.exe` 3.0.1.0 与 `wslpath` 实测：空输入各模式输出 `.`、`-a -u ""` 按 cwd 解析；`\Windows`、`/mnt/c/Users/`、`\\?\UNC\...` 均与 `wslpath` 同样报错；`-w` 的 `a\b` → `a\uf05cb`、`a//b` → `a\b`、`./x` → `x`、`a/../b` → `b`、`a/b/../` → `a\`、`a/b//` → `a\b\`；在匹配 cwd（`E:\rwsltmp` ↔ `/mnt/e/rwsltmp`）下 `.`、`./`、`a/../../b`、`../x`、`-a -u ""`、`-a -w ""` 输出逐字一致；`--cd \\wsl$\kali-linux\tmp` / `--cd \\?\UNC\...` 均打印翻译失败并进入 `/home/ubuntu`（`-u root` 为 `/root`）退出 0；符号链接差异确认为独立 `rwslpath` 的既有已知限制。`cargo test --workspace --locked` 96 个测试通过、clippy 无警告。
 
 ## 许可
 

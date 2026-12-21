@@ -94,6 +94,7 @@ jobs:
             - 0.14.0：`--cd` 的 Windows 路径在客户端校验绝对路径与目录存在性（不存在/普通文件/驱动器相对路径均报错，不再让 guest `chdir` 失败却退出 0）；UNC 路径 `\\wsl.localhost\<发行版>\…` 的发行版校验改用本次 `-d` / `--distribution-id` 选中的发行版
             - 0.15.0：选项解析接受空字符串值（`-d ""` / `-u ""` / `--cd ""` / `--set-default ""` / `--export "" …` 等不再在解析阶段报缺值）；`-u ""` 按用户不存在报错而不再回退到默认用户
             - 0.16.0：`--status` / `--version` / `-v` 立即生效并忽略后续参数（`--status --help` 不再打印帮助）；`-l --running -v` 与 `wsl.exe` 一样忽略 `--running` 并显示全部发行版详细表；quiet+verbose 组合（`-l -q -v`、`-l -qv`）按实机打印帮助并退出 -1
+            - 0.17.0：`rwslpath` 空输入输出 `.`；按 `wslpath` 3.0.1.0 拒绝根相对 `\foo` / `/mnt/...` 与 `\\?\UNC\...`；相对 `-w` / `-m` 规范化 `.`/`..`/重复分隔符并把字面反斜杠转义为 `U+F05C`；`--cd` UNC 路径存在但翻译失败时打印警告并从用户主目录启动（退出 0）
             - 零第三方 crate 依赖，MIT 许可
 
             详见 [README](https://github.com/gyy147852qq-boop/rwsl#readme)。
