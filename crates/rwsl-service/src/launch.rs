@@ -88,6 +88,13 @@ pub struct LaunchRequest {
 
 /// Runs the request and returns the process exit code.
 pub fn launch(req: &LaunchRequest) -> Result<i32, Error> {
+    // An empty `--user ""` must not fall back to the distribution's default
+    // user: wsl.exe reports WSL_E_USER_NOT_FOUND for it.
+    if req.user.as_deref() == Some("") {
+        return Err(Error::msg(
+            "the specified user does not exist inside the distribution",
+        ));
+    }
     let session = UserSession::connect()?;
     let console = ConsoleGuard::enter();
 

@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.14.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.15.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -182,6 +182,14 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **`rwsl --debug-shell`**：按 `WslClient.cpp::RunDebugShell()` 的流程实现——用当前进程令牌取用户 SID（`OpenProcessToken` + `GetTokenInformation(TokenUser)` + `ConvertSidToStringSidW`），打开 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Lxss\DebugShell` 读取以 SID 为值名的命名管道路径，再 `CreateFileW` 以 `SECURITY_SQOS_PRESENT`（匿名 SQOS）连接；成功后先写一个 `\n`（agetty 需要 LF 才打印提示符），进入 `ConsoleGuard` 交互模式，独立线程把 stdin 中继到管道、主线程把管道中继到 stdout，断开时补一个换行并恢复控制台。与 `wsl.exe` 一致，`--debug-shell` 之后的参数全部忽略（`rwsl --debug-shell x`、`--debug-shell --help` 等都直接尝试连接），`--debug-shell=…` 形式按无效选项拒绝。非管理员时打印 `运行调试 shell 需要以管理员身份运行 rwsl.exe。` 到 stdout 并以 1 退出；`AllowDebugShell=0` 策略与 `DebugShell` 键缺失/访问被拒的原始错误码分别处理。
 - **`-e` / `--exec` 边界**：`-e` / `--exec` 后面没有任何 token 时在解析阶段报错（对应 `wsl.exe` 的 `Wsl/E_INVALIDARG`）；`-e ""` 与 `wsl.exe` 一样无输出并退出 0；`-e "" x` 这种空命令名带参数的形式被拒绝（`Wsl/Service/E_INVALIDARG`）。
 - **`--shell-type` 严格校验**：只接受精确小写 `none` / `standard` / `login`，`noprofile` 与任意大小写变体（`STANDARD`、`Login` 等）在解析阶段拒绝；`--shell-type none` 不带命令在连接服务前被拒绝；`--shell-type=…` 等号写法按无效选项拒绝（与 `wsl.exe` 实测一致）。
+
+### 空字符串选项值处理（0.15 新增）
+
+本机 `wsl.exe`（3.0.1.0）把空字符串 argv token 当作合法值传给后续逻辑，而不是当成“缺少参数”。0.15 对齐：
+
+- **选项解析接受空值**：`rwsl -d ""`、`rwsl -u ""`、`rwsl --cd ""`、`rwsl --set-default ""`、`rwsl --terminate ""`、`rwsl --unregister ""`、`rwsl --export "" out.tar` 等不再在解析阶段报 `Missing value for option`；只有选项后面确实没有下一个 token 时才报缺值。
+- **空值交由对应逻辑报语义错误**：`-u ""` 返回 `the specified user does not exist inside the distribution`（与 `wsl.exe` 的 `WSL_E_USER_NOT_FOUND` 对应），**不会**回退到发行版默认用户；`-d ""` / `--set-default ""` / `--export "" …` 等服务层查询发行版失败并退出 1，不会改动任何发行版；`--cd ""` 报路径错误；`--shell-type ""` 与 `--distribution-id ""` 仍按各自校验拒绝；`--set-default-version ""` 按版本号解析拒绝。
+- **仅有选项缺 token 才报错**：如 `rwsl -d`、`rwsl --user`、`rwsl --cd` 末尾没有值，仍按缺失参数拒绝。
 
 ### `--cd` Windows 路径校验与所选发行版上下文（0.14 新增）
 
@@ -329,7 +337,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 93 个单元测试（Linux 上跑 rwsl-cli 34 + rwsl-core 39 共 73 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 94 个单元测试（Linux 上跑 rwsl-cli 35 + rwsl-core 39 共 74 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -369,6 +377,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.13.0 的单值动词尾随参数、版本号与 `--export --format` / `--unmount` 修正，在重新安装的 Ubuntu-24.04（Ubuntu 24.04.5 LTS，用户 `ubuntu`，VHDX 位于 `E:\WSL\Ubuntu-24.04`）上真机验证：`wsl.exe --set-default Ubuntu-24.04 extra`、`--terminate Ubuntu-24.04 extra`、`--set-default-version 2 extra` 均退出 0；`--set-default-version 02` / `2x` 均解析为 2，`0x2` / `abc` 报“无法解析版本号”；`--export NoSuch out.tar --format TAR` 报“参数错误”，`--format tar` 等小写通过解析；`--unmount NoSuchDiskXYZ extra more` 进入服务层报文件不存在；`--import --version 02` / `--set-version Ubuntu-24.04 02` / `2x` 均按 2 处理。`rwsl` 0.13.0 debug 二进制对照：`--terminate Ubuntu-24.04 extra`、`--set-default Ubuntu-24.04 extra`、`--set-default-version 02 extra` 退出 0；`-s NoSuchXYZ extra` 报 distribution not found（服务层）；`--unmount NoSuchDiskXYZ extra` 报 DetachDisk file not found（服务层）；`--export NoSuch out.tar --format TAR` 退出 1 报 Invalid --format value；`rwsl -l -v` 列出 Ubuntu-24.04 与 kali-linux，`rwsl -d Ubuntu-24.04 -- sh -c 'id -un; echo ok'` 输出 `ubuntu` / `ok` 并退出 0。
 
 - 0.14.0 的 `--cd` Windows 路径校验与所选发行版上下文在同一环境实测对照：`wsl --cd ~ -- pwd` / `--cd /tmp` 输出 `/home/ubuntu` / `/tmp`，`--cd C:\Windows` 输出 `/mnt/c/Windows`，`--cd C:/Windows/` 与 `--cd \\?\C:\Windows` 同样进入 `/mnt/c/Windows`，`--cd \\wsl.localhost\Ubuntu-24.04\tmp` 进入 `/tmp`；`wsl --cd C:\no\such\dir -- pwd` 与 `--cd \\wsl.localhost\Ubuntu-24.04\no\such -- pwd` 均退出 -1 报“系统找不到指定的路径 / ERROR_PATH_NOT_FOUND”，`--cd C:\Windows\System32\drivers\etc\hosts` 退出 -1 报“目录名称无效 / 0x8007010b”，`--cd C:Windows` 退出 -1 报“参数错误 / E_INVALIDARG”；Linux 不存在的路径 `/no/such/dir` 两边都记录 `chdir(/no/such/dir) failed 2`、输出 `/` 并退出 0。`rwsl` 0.14.0 debug 二进制：`--cd C:\no\such\dir` 退出 1 报 Windows directory not accessible（os error 3），`--cd ...\hosts` 退出 1 报 is not a directory，`--cd \\wsl.localhost\Ubuntu-24.04\no\such` 退出 1（os error 3），`--cd C:Windows` 退出 1 报非绝对 Windows 路径；`--cd ~` / `/tmp` / `C:\Windows` / `C:/Windows/` / `\\?\C:\Windows` / `\\wsl.localhost\Ubuntu-24.04\tmp` 分别输出 `/home/ubuntu` / `/tmp` / `/mnt/c/Windows` / `/mnt/c/Windows` / `/mnt/c/Windows` / `/tmp` 并退出 0；`--cd /no/such/dir` 与 `wsl.exe` 一样回退 `/` 且退出 0。
+
+- 0.15.0 的空字符串选项值在同一环境实测对照（`wsl.exe` 3.0.1.0 vs `rwsl` 0.15.0 debug 二进制）：`wsl -d "" -- id` → 分发不存在，`rwsl -d "" -- id` → `GetDistributionId failed (0x80070057)` 退出 1；`wsl -u "" -- id` → “找不到用户 / WSL_E_USER_NOT_FOUND”，`rwsl -u "" -- id` → `the specified user does not exist inside the distribution` 退出 1（修复了此前空用户名被 COM 当作默认用户、以 ubuntu 身份成功执行的偏差）；`wsl --cd "" -- pwd` / `--shell-type "" -- echo hi` / `--distribution-id "" -- id` 均报参数错误，`rwsl` 对应 `--cd ""` 路径错误、`--shell-type ""` 无效外壳类型、`--distribution-id ""` 无效 GUID，均退出 1；`wsl --set-default ""` / `--export "" out.tar` / `--manage "" --compact` 均进入服务层报错，`rwsl` 同样进入服务层退出 1 且 `--status` 确认默认发行版仍为 Ubuntu-24.04；`rwsl -u ubuntu -- id -un` 输出 `ubuntu` 退出 0。
 
 ## 许可
 

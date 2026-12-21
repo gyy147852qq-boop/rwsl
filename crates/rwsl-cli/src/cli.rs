@@ -439,7 +439,10 @@ fn parse_distribution_id(value: &str) -> Result<String, ParseError> {
 }
 
 fn take_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, ParseError> {
-    if *i + 1 >= args.len() || args[*i + 1].is_empty() {
+    // wsl.exe accepts an empty argv token as a value (e.g. `-u ""` reaches
+    // the service and reports user-not-found, `-d ""` reports distro-not-found);
+    // only a truly missing next token is a parse error.
+    if *i + 1 >= args.len() {
         return Err(ParseError(format!("Missing value for option: {flag}")));
     }
     let value = args[*i + 1].clone();
@@ -1625,7 +1628,24 @@ mod tests {
     #[test]
     fn missing_value_is_an_error() {
         assert!(parse(&["-d".to_string()]).is_err());
-        assert!(parse(&["--cd".to_string(), String::new()]).is_err());
+        assert!(parse(&["--cd".to_string()]).is_err());
+        assert!(parse(&["--user".to_string()]).is_err());
+    }
+
+    #[test]
+    fn empty_option_values_are_accepted_like_wsl() {
+        // Empty argv tokens are valid values; semantic validation happens later.
+        assert_eq!(p(&["-d", ""]).distro.as_deref(), Some(""));
+        assert_eq!(p(&["-u", ""]).user.as_deref(), Some(""));
+        assert_eq!(p(&["--cd", ""]).cd.as_deref(), Some(""));
+        assert_eq!(p(&["--set-default", ""]).set_default.as_deref(), Some(""));
+        assert_eq!(p(&["--unregister", ""]).unregister.as_deref(), Some(""));
+        assert_eq!(p(&["--terminate", ""]).terminate.as_deref(), Some(""));
+        let e = p(&["--export", "", "out.tar"]).export.unwrap();
+        assert_eq!(e.distro, "");
+        // Parsers that validate their own value still reject empty.
+        assert!(parse(&["--shell-type".into(), "".into(), "echo".into()]).is_err());
+        assert!(parse(&["--distribution-id".into(), "".into(), "id".into()]).is_err());
     }
 
     #[test]
