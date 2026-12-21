@@ -1540,6 +1540,11 @@ mod tests {
         let o = p(&["--export", "Ubuntu", "u.tar", "--vhd"]).export.unwrap();
         assert_eq!(o.flags, EXPORT_FLAG_VHD);
 
+        let o = p(&["--export", "Ubuntu", "u.vhdx", "--format", "vhd"])
+            .export
+            .unwrap();
+        assert_eq!(o.flags, EXPORT_FLAG_VHD);
+
         let o = p(&["--export", "--format", "tar.xz", "Ubuntu", "u.tar.xz"])
             .export
             .unwrap();
