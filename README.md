@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.20.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.21.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -350,6 +350,8 @@ rwsl/
 │   ├── rwsl-core/             # 跨平台：wslpath / guid / distro / config / size / manifest / versions
 │   ├── rwsl-service/          # Windows：COM 客户端、注册表、控制台、进程启动与中继、发行版管理（transfer.rs）、Windows 互操作（interop.rs）、在线列表（online.rs）、版本信息（version.rs）
 │   └── rwsl-cli/              # 两个可执行文件：rwsl 与 rwslpath（手写参数解析）
+├── tests/
+│   └── interop_e2e.py         # 真机 Windows 互操作 pipe + ConPTY 端到端回归脚本
 └── .github/workflows/         # ci.yml（测试 + clippy + 构建）与 release.yml（打 tag 自动发版）
 ```
 
@@ -362,6 +364,15 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 在 Linux 上也能跑 `cargo test -p rwsl-core -p rwsl-cli`（不含 Windows 专用模块）；
 - `cargo check --workspace --target x86_64-pc-windows-gnu` 可对 Windows 专用代码做类型检查。
+
+Windows 互操作的真机端到端回归脚本是 `tests/interop_e2e.py`（不参与 cargo 单元测试，需要本机 WSL 2 发行版）；它从 WSL 内触发 `.exe`，分别覆盖 pipe 模式（退出码、stdout/stderr 分离、stdin、Linux 管道、WSLENV 共享与 `/p` 路径翻译、未共享变量隔离）与 ConPTY 模式（退出码、VT 输出、stdout/stderr 合流、交互式 stdin、运行中窗口 resize、WSLENV 共享与 `/p` 路径翻译）。ConPTY 模式用 `pywinpty` 创建外层伪控制台，**必须在普通桌面上下文运行**；受限进程树里 `CreatePseudoConsole` 失败时脚本会检测到 `falling back to pipe mode` 并明确报错。
+
+```powershell
+pip install pywinpty                       # 仅测试依赖，不是 rwsl 的运行时依赖
+python tests/interop_e2e.py --rwsl rwsl.exe --distro Ubuntu-24.04
+python tests/interop_e2e.py --mode pipe --impl both    # rwsl.exe 与 wsl.exe 逐项对照
+python tests/interop_e2e.py --mode conpty --rwsl target\debug\rwsl.exe
+```
 
 ## 已知限制
 
@@ -407,6 +418,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 0.19.0 的 `--export --vhd` / `--import --vhd` 在同一环境（Windows 11 25H2 + WSL 3.0.1.0）真机端到端验证：`wsl --shutdown` 后 `wsl.exe --export Ubuntu-24.04 ubuntu-wsl.vhdx --vhd` 与 `rwsl --export Ubuntu-24.04 ubuntu-rwsl.vhdx --vhd` 均退出 0 并输出“操作成功完成。”，两份 VHDX 均为 5,608,833,024 字节、文件头 `vhdxfile`（先 `wsl --terminate` 仍报共享冲突，说明需 `wsl --shutdown` 释放文件句柄）；`rwsl --import rwsl-vhd-test-a <目录> ubuntu-rwsl.vhdx --vhd` 创建隔离发行版成功，`rwsl -d rwsl-vhd-test-a -- sh -c 'echo "U=$(id -un) H=$(hostname)"'` 输出 `U=ubuntu H=DESKTOP-9D23LEN`、退出 0，随后 `rwsl --terminate` / `rwsl --unregister` 清理成功；运行中导出时 `wsl.exe` 报 `Wsl/Service/ERROR_SHARING_VIOLATION`（退出 -1），`rwsl` 报 `ExportDistribution failed (0x80070020)`（退出 1）且不留下半成品文件。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。
 
+- 0.21.0 新增可重复的 Windows 互操作端到端回归脚本 `tests/interop_e2e.py`（pipe + ConPTY）。在 Windows 11 25H2 + WSL 3.0.1.0 真机验证：`--mode pipe --impl both` 下 `rwsl` 与 `wsl.exe` 各 5/5 通过（退出码 7 透传、stdout/stderr 分离、stdin `got:hello-stdin` 与退出码 3、Linux 管道 `findstr`、WSLENV 共享 `FOO=bar`、`/p` 路径翻译为 `C:\Windows`、未设置 WSLENV 的变量不泄漏）；在 `explorer.exe` 启动的普通桌面上下文（pywinpty 3.1.2，初始 24×100）运行 `--mode all`，`rwsl` 10/10 通过（ConPTY：`echo conpty-ok` 输出 VT 序列且退出码 5、stdout/stderr 合流为 `out-line`/`err-line`、向 `prompt:` 写入 `hello\r\n` 得到 `got:hello` 且退出码 3、PowerShell 先读到 24×100 后运行中 resize 到 35×111 读到 `111`/`35` 且退出码 4、WSLENV 共享与 `/p` 路径翻译为 `C:\Windows`，输出无 `falling back to pipe mode`）。同一 ConPTY 模式在受限 agent 进程树中运行时会检测到 `CreatePseudoConsole failed` 并 5/5 明确失败（提示切到普通桌面）；`--impl wsl --mode conpty` 在本机 pywinpty 外层 ConPTY 下运行 `.exe` 会挂起无输出（`wsl.exe` 的非互操作 Linux 命令与 `--system` 正常），因此 ConPTY 自动回归以 `rwsl` 为对象，未观察到 `rwsl` 侧需要修改的偏差。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。
 - 0.20.0 的 `--system` 交互式默认 shell 在同一环境（Windows 11 25H2 + WSL 3.0.1.0）用 Windows ConPTY（pywinpty 3.1.2，pty 窗口 24×100）真机对照 `rwsl.exe` 与 `wsl.exe`：无命令启动默认为 WSLg 系统发行版的登录 bash（提示符 `wslg [ /mnt/c/... ]$`，`U=wslg`、`HOME=/home/wslg`、`SHELL=/bin/bash`、`ARGV0=-bash`、`stty size` 为 `24 100`）；`--system -u root` 提示符为 `root@DESKTOP-9D23LEN [ ... ]#`（`U=root`、`HOME=/root`、`ARGV0=-bash`、尺寸 `24 100`）；向 pty 输入 `echo __READY__`、用户/环境查询与 `exit 17` / `exit 23` 后，两端都输出 `logout` 并以对应退出码退出（0x11 / 0x17），启动时的 `wsl: Failed to mount Y:\, see dmesg for more details.` 无害警告也一致。交互式路径未发现需要修改 `rwsl` 的偏差。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。
 
 ## 许可

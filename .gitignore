@@ -4,3 +4,5 @@ Cargo.lock.bak
 .vs/
 .idea/
 *.pdb
+__pycache__/
+*.pyc
