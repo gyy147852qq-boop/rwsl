@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.13.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.14.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -183,6 +183,14 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **`-e` / `--exec` 边界**：`-e` / `--exec` 后面没有任何 token 时在解析阶段报错（对应 `wsl.exe` 的 `Wsl/E_INVALIDARG`）；`-e ""` 与 `wsl.exe` 一样无输出并退出 0；`-e "" x` 这种空命令名带参数的形式被拒绝（`Wsl/Service/E_INVALIDARG`）。
 - **`--shell-type` 严格校验**：只接受精确小写 `none` / `standard` / `login`，`noprofile` 与任意大小写变体（`STANDARD`、`Login` 等）在解析阶段拒绝；`--shell-type none` 不带命令在连接服务前被拒绝；`--shell-type=…` 等号写法按无效选项拒绝（与 `wsl.exe` 实测一致）。
 
+### `--cd` Windows 路径校验与所选发行版上下文（0.14 新增）
+
+对照 `WslClient.cpp::ChangeDirectory` 与本机 `wsl.exe` 3.0.1.0 实测：
+
+- **Windows 路径前置校验**：`wsl.exe` 对不以 `/` 或 `~` 开头的 `--cd` 视为 Windows 路径，要求绝对路径（驱动器的 `X:\` / `X:/` 或 UNC 的 `\\…`），并调用 `SetCurrentDirectoryW` 检查目录存在；不存在报 `ERROR_PATH_NOT_FOUND`（系统找不到指定的路径），普通文件报 `ERROR_DIRECTORY`（目录名称无效），`C:Windows` 这类驱动器相对路径报 `E_INVALIDARG`。此前 `rwsl` 不校验就直接交给 guest，导致 Windows 路径不存在时 guest `chdir` 失败但 `rwsl` 仍以 0 退出；0.14 起在 Windows 侧先校验，失败时以 1 退出并给出清晰错误。
+- **UNC 路径按实际所选发行版校验**：`--cd \\wsl.localhost\<发行版>\…` 的发行版名校验现在使用本次 `-d` / `--distribution-id` 选中的发行版（未指定时用默认发行版），而不是总是用默认发行版；其他发行版或仅前缀相同的名称仍被拒绝。
+- **保持原有行为**：Linux 路径（`/…` 与 `~…`）原样传给 guest，路径不存在时与 `wsl.exe` 一样记录 `chdir(...) failed` 并回退到 `/` 且退出 0；相对路径（`.`、`sub`）和驱动器相对路径（`C:Windows`）在客户端拒绝；`C:/Windows/`、`\\?\C:\Windows`、`\\wsl.localhost\Ubuntu-24.04\tmp` 可正常转换并在 guest 中进入对应目录。
+
 ### 单值动词尾随参数与版本号解析修正（0.13 新增）
 
 0.11 曾按 `microsoft/WSL` `master` 源码给 `--set-default` / `--terminate` / `--unregister` / `--set-default-version` 加上尾随参数拒绝；但**本机实际安装的 `wsl.exe` 3.0.1.0 并不拒绝，而是读取第一个值后静默忽略后续所有参数**。0.13 按实测行为修正：
@@ -321,7 +329,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 92 个单元测试（Linux 上跑 rwsl-cli 33 + rwsl-core 39 共 72 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 93 个单元测试（Linux 上跑 rwsl-cli 34 + rwsl-core 39 共 73 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -359,6 +367,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.12.0 的帮助 / 隐藏选项 / 终止符边界与 `wsl.exe`（3.0.1.0）实机对照：`wsl --help`、`--help x`、`--help --`、`--help --bad`、`--help -h` 均打印帮助并以 4294967295（-1）退出，`-h` / `-?` 报无效参数，`/?` 被当作 Linux 命令；`--parent-console` 缺参、`abc`、`1` 分别输出本地化错误并以 -1 退出；`wsl -l --` 退出 0，`wsl -l -- -q` 报无效 `-q`；`wsl --status --` / `--version --` 退出 0 且忽略尾随参数；`wsl --mount x -b` 报无效参数而 `-n/-t/-o/-p` 通过解析。Windows 本机构建的 0.12.0 debug 二进制实测：`rwsl --help` 与 `rwsl --help x` 均退出 -1，`rwsl -h` 退出 1，`rwsl --parent-console abc` 退出 1 报无效 PID，`rwsl --parent-console 1 --version` 退出 1 报 `AttachConsole(1) failed`（os error 87），`rwsl --mount none.vhd -b` 退出 1 报无效选项。`--parent-console` 的成功附加路径在本机自动测试环境中未验证：用 Python 辅助进程 `FreeConsole` + `AllocConsole` 后，系统 `wsl.exe` 与 `rwsl` 均得到 `AttachConsole` 句柄无效（os error 6）；失败路径与实现均按 `WslClient.cpp` 的 `FreeConsole` + `AttachConsole` 流程对齐。
 
 - 0.13.0 的单值动词尾随参数、版本号与 `--export --format` / `--unmount` 修正，在重新安装的 Ubuntu-24.04（Ubuntu 24.04.5 LTS，用户 `ubuntu`，VHDX 位于 `E:\WSL\Ubuntu-24.04`）上真机验证：`wsl.exe --set-default Ubuntu-24.04 extra`、`--terminate Ubuntu-24.04 extra`、`--set-default-version 2 extra` 均退出 0；`--set-default-version 02` / `2x` 均解析为 2，`0x2` / `abc` 报“无法解析版本号”；`--export NoSuch out.tar --format TAR` 报“参数错误”，`--format tar` 等小写通过解析；`--unmount NoSuchDiskXYZ extra more` 进入服务层报文件不存在；`--import --version 02` / `--set-version Ubuntu-24.04 02` / `2x` 均按 2 处理。`rwsl` 0.13.0 debug 二进制对照：`--terminate Ubuntu-24.04 extra`、`--set-default Ubuntu-24.04 extra`、`--set-default-version 02 extra` 退出 0；`-s NoSuchXYZ extra` 报 distribution not found（服务层）；`--unmount NoSuchDiskXYZ extra` 报 DetachDisk file not found（服务层）；`--export NoSuch out.tar --format TAR` 退出 1 报 Invalid --format value；`rwsl -l -v` 列出 Ubuntu-24.04 与 kali-linux，`rwsl -d Ubuntu-24.04 -- sh -c 'id -un; echo ok'` 输出 `ubuntu` / `ok` 并退出 0。
+
+- 0.14.0 的 `--cd` Windows 路径校验与所选发行版上下文在同一环境实测对照：`wsl --cd ~ -- pwd` / `--cd /tmp` 输出 `/home/ubuntu` / `/tmp`，`--cd C:\Windows` 输出 `/mnt/c/Windows`，`--cd C:/Windows/` 与 `--cd \\?\C:\Windows` 同样进入 `/mnt/c/Windows`，`--cd \\wsl.localhost\Ubuntu-24.04\tmp` 进入 `/tmp`；`wsl --cd C:\no\such\dir -- pwd` 与 `--cd \\wsl.localhost\Ubuntu-24.04\no\such -- pwd` 均退出 -1 报“系统找不到指定的路径 / ERROR_PATH_NOT_FOUND”，`--cd C:\Windows\System32\drivers\etc\hosts` 退出 -1 报“目录名称无效 / 0x8007010b”，`--cd C:Windows` 退出 -1 报“参数错误 / E_INVALIDARG”；Linux 不存在的路径 `/no/such/dir` 两边都记录 `chdir(/no/such/dir) failed 2`、输出 `/` 并退出 0。`rwsl` 0.14.0 debug 二进制：`--cd C:\no\such\dir` 退出 1 报 Windows directory not accessible（os error 3），`--cd ...\hosts` 退出 1 报 is not a directory，`--cd \\wsl.localhost\Ubuntu-24.04\no\such` 退出 1（os error 3），`--cd C:Windows` 退出 1 报非绝对 Windows 路径；`--cd ~` / `/tmp` / `C:\Windows` / `C:/Windows/` / `\\?\C:\Windows` / `\\wsl.localhost\Ubuntu-24.04\tmp` 分别输出 `/home/ubuntu` / `/tmp` / `/mnt/c/Windows` / `/mnt/c/Windows` / `/mnt/c/Windows` / `/tmp` 并退出 0；`--cd /no/such/dir` 与 `wsl.exe` 一样回退 `/` 且退出 0。
 
 ## 许可
 

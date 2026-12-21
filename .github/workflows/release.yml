@@ -91,6 +91,7 @@ jobs:
             - 0.11.0：CLI 解析严格对齐 `wsl.exe` —— 拒绝所有 `--option=value` 等号写法；`--shutdown` 只接受 `--force` 且 `--force` 不可前置或单独使用；补齐 `--setdefault` 别名；`--list` 支持 `-qv` / `-qvo` 组合短选项并拒绝 `-l -l`；`--manage` 补齐 `-m` / `-r` 短别名
             - 0.12.0：`--help` 只接受长选项、忽略尾随参数并以 -1 退出（移除 `-h`/`-?` 别名，`/?` 按命令处理）；新增隐藏选项 `--parent-console <pid>`（`FreeConsole` + `AttachConsole`）；`--list` / `--shutdown` 支持 `--` 终止符并拒绝终止符后的参数；`--mount` 移除实测无效的 `-b`（只接受 `--bare`）；`--uninstall` 归入未实现动词并吞掉后续参数
             - 0.13.0：按本机 `wsl.exe` 3.0.1.0 实测修正 `--set-default` / `--terminate` / `--unregister` / `--set-default-version` 尾随参数（读取第一个值后忽略其余参数，不再报错）；`--set-version` 忽略多余参数；版本号接受十进制前缀（`02`、`2x` → 2）；`--export --format` 区分大小写；`--unmount` 将剩余 token 用空格合并为磁盘路径
+            - 0.14.0：`--cd` 的 Windows 路径在客户端校验绝对路径与目录存在性（不存在/普通文件/驱动器相对路径均报错，不再让 guest `chdir` 失败却退出 0）；UNC 路径 `\\wsl.localhost\<发行版>\…` 的发行版校验改用本次 `-d` / `--distribution-id` 选中的发行版
             - 零第三方 crate 依赖，MIT 许可
 
             详见 [README](https://github.com/gyy147852qq-boop/rwsl#readme)。

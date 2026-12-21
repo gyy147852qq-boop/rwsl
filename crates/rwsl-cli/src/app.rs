@@ -595,7 +595,7 @@ fn cmd_run(o: &cli::Options) -> Result<i32, String> {
     };
 
     let linux_cwd = match &o.cd {
-        Some(cd) => Some(resolve_cd(cd, &session)?),
+        Some(cd) => Some(resolve_cd(cd, &session, distro.as_ref())?),
         None => None,
     };
 
@@ -626,26 +626,62 @@ fn cmd_run(o: &cli::Options) -> Result<i32, String> {
 
 /// Turns `--cd <dir>` into what `CreateLxProcess` expects: a Linux path
 /// (`/…` or `~`) or a Windows path that the guest translates at start-up.
-fn resolve_cd(cd: &str, session: &UserSession) -> Result<String, String> {
+///
+/// For Windows paths `wsl.exe` calls `SetCurrentDirectoryW` before launching,
+/// so a missing path or a regular file fails immediately on the Windows side
+/// (`ERROR_PATH_NOT_FOUND` / `ERROR_DIRECTORY`). `rwsl` performs the same
+/// existence/directory validation up front instead of letting the guest chdir
+/// fail while still exiting 0.
+fn resolve_cd(cd: &str, session: &UserSession, distro: Option<&Guid>) -> Result<String, String> {
     if cd.starts_with('~') || cd.starts_with('/') {
         return Ok(cd.to_string());
     }
     let is_windows_path = (cd.len() >= 2 && cd.as_bytes()[1] == b':') || cd.starts_with("\\\\");
     if is_windows_path {
-        let distro_name = session
-            .get_default_distribution()
-            .ok()
-            .and_then(|g| session.get_distribution_configuration(Some(&g)).ok())
+        if !is_absolute_windows_path(cd) {
+            return Err(format!(
+                "--cd: '{cd}' is neither a Linux path (starting with '/' or '~') nor an absolute Windows path"
+            ));
+        }
+        match std::fs::metadata(cd) {
+            Ok(meta) if !meta.is_dir() => {
+                return Err(format!("--cd: Windows path '{cd}' is not a directory"));
+            }
+            Ok(_) => {}
+            Err(err) => {
+                return Err(format!(
+                    "--cd: Windows directory '{cd}' is not accessible: {err}"
+                ));
+            }
+        }
+        let distro_name = distro
+            .and_then(|g| session.get_distribution_configuration(Some(g)).ok())
+            .or_else(|| {
+                session
+                    .get_default_distribution()
+                    .ok()
+                    .and_then(|g| session.get_distribution_configuration(Some(&g)).ok())
+            })
             .map(|c| c.name)
             .unwrap_or_default();
         let ctx = PathContext::new(distro_name, current_directory());
-        // `absolute = true`: relative Windows fragments (e.g. `--cd sub`) are
-        // resolved against the Windows current directory.
         return translate(cd, PathMode::ToUnix, true, &ctx).map_err(|e| e.to_string());
     }
     Err(format!(
         "--cd: '{cd}' is neither a Linux path (starting with '/' or '~') nor a Windows path"
     ))
+}
+
+/// True for `X:\…` / `X:/…` and UNC paths (`\\server\…`). Drive-relative
+/// forms such as `C:foo` are deliberately rejected, matching
+/// `std::filesystem::path::is_absolute` in `WslClient.cpp::ChangeDirectory`.
+fn is_absolute_windows_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    let drive_absolute = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && (bytes[2] == b'\\' || bytes[2] == b'/');
+    drive_absolute || path.starts_with("\\\\")
 }
 
 /// Decides what to send: the user's default shell (`None`), the command run
@@ -798,4 +834,24 @@ Examples:
   rwsl -l -o"
     };
     println!("{text}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_absolute_windows_path;
+
+    #[test]
+    fn windows_cd_paths_must_be_absolute() {
+        for ok in [
+            r"C:\Windows",
+            "C:/Windows",
+            r"\\wsl.localhost\Ubuntu-24.04\tmp",
+            r"\\?\C:\Windows",
+        ] {
+            assert!(is_absolute_windows_path(ok), "{ok}");
+        }
+        for bad in ["C:Windows", "C:", r"\Windows", "sub", ".", ""] {
+            assert!(!is_absolute_windows_path(bad), "{bad}");
+        }
+    }
 }
