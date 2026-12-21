@@ -122,6 +122,12 @@ fn connect() -> Result<UserSession, String> {
 // --list
 // ---------------------------------------------------------------------------
 
+fn running_filter_active(o: &cli::Options) -> bool {
+    // Installed wsl.exe (3.0.1) ignores --running when the verbose table is
+    // requested: `wsl -l --running -v` still lists stopped distributions.
+    o.list_running && !o.list_verbose
+}
+
 fn cmd_list(o: &cli::Options) -> Result<i32, String> {
     if o.list_quiet && o.list_verbose {
         // wsl.exe prints its usage and exits with -1 for this combination.
@@ -170,7 +176,7 @@ fn cmd_list(o: &cli::Options) -> Result<i32, String> {
     // The default distribution is listed first, like wsl.exe does.
     distros.sort_by_key(|d| if d.is_default() { 0 } else { 1 });
 
-    if o.list_running {
+    if running_filter_active(o) {
         distros.retain(|d| d.state == DistroState::Running);
         if distros.is_empty() {
             if o.list_quiet {
@@ -838,7 +844,8 @@ Examples:
 
 #[cfg(test)]
 mod tests {
-    use super::is_absolute_windows_path;
+    use super::{is_absolute_windows_path, running_filter_active};
+    use crate::cli;
 
     #[test]
     fn windows_cd_paths_must_be_absolute() {
@@ -853,5 +860,13 @@ mod tests {
         for bad in ["C:Windows", "C:", r"\Windows", "sub", ".", ""] {
             assert!(!is_absolute_windows_path(bad), "{bad}");
         }
+    }
+
+    #[test]
+    fn verbose_list_ignores_running_filter_like_wsl() {
+        let running = cli::parse(&["-l".into(), "--running".into()]).unwrap();
+        assert!(running_filter_active(&running));
+        let verbose_running = cli::parse(&["-l".into(), "--running".into(), "-v".into()]).unwrap();
+        assert!(!running_filter_active(&verbose_running));
     }
 }

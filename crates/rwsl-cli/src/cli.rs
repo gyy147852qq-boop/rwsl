@@ -333,16 +333,18 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
             "-v" => {
                 // At top level wsl.exe treats -v as --version; only after
                 // --list (handled in list_mode above) is it --verbose.
+                // `--status` / `--version` act immediately and ignore all
+                // trailing tokens, including `--help`.
                 o.version = true;
-                i += 1;
+                return Ok(o);
             }
             "--status" => {
                 o.status = true;
-                i += 1;
+                return Ok(o);
             }
             "--version" => {
                 o.version = true;
-                i += 1;
+                return Ok(o);
             }
             "--help" => {
                 // The installed wsl.exe prints usage for `--help` and ignores
@@ -896,9 +898,9 @@ mod tests {
     fn short_v_is_version_outside_list_mode() {
         let o = p(&["-v"]);
         assert!(o.version && !o.list_verbose);
-        // -v before -l is the top-level --version alias.
+        // -v before -l is the top-level --version alias and stops parsing.
         let o = p(&["-v", "-l"]);
-        assert!(o.version && o.list && !o.list_verbose);
+        assert!(o.version && !o.list && !o.list_verbose);
         // -v after -l is --verbose for the list.
         let o = p(&["-l", "-v"]);
         assert!(o.list && o.list_verbose && !o.version);
@@ -942,9 +944,9 @@ mod tests {
         assert!(o.list && o.list_quiet);
         assert!(parse(&["-l".into(), "--".into(), "-q".into()]).is_err());
         assert!(parse(&["--list".into(), "--".into(), "--all".into()]).is_err());
-        // Top-level options before --list keep working like wsl.exe.
+        // Top-level options before --list stop parsing and ignore trailing --list.
         let o = p(&["--status", "-l"]);
-        assert!(o.status && o.list);
+        assert!(o.status && !o.list);
     }
 
     #[test]
@@ -1178,6 +1180,22 @@ mod tests {
         assert!(parse(&["--shutdown".into(), "-d".into(), "Ubuntu".into()]).is_err());
         assert!(parse(&["--shutdown".into(), "--help".into()]).is_err());
         assert!(parse(&["--shutdown=false".into()]).is_err());
+    }
+
+    #[test]
+    fn status_and_version_ignore_trailing_arguments() {
+        // Installed wsl.exe handles --status/--version/-v immediately and
+        // never lets a later --help/--list override them.
+        let o = p(&["--status", "--help"]);
+        assert!(o.status && !o.help && !o.list);
+        let o = p(&["--status", "--version"]);
+        assert!(o.status && !o.version);
+        let o = p(&["--version", "--help"]);
+        assert!(o.version && !o.help);
+        let o = p(&["-v", "--help"]);
+        assert!(o.version && !o.help);
+        let o = p(&["--version", "--status"]);
+        assert!(o.version && !o.status);
     }
 
     #[test]

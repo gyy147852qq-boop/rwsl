@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.15.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.16.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -183,6 +183,15 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **`-e` / `--exec` 边界**：`-e` / `--exec` 后面没有任何 token 时在解析阶段报错（对应 `wsl.exe` 的 `Wsl/E_INVALIDARG`）；`-e ""` 与 `wsl.exe` 一样无输出并退出 0；`-e "" x` 这种空命令名带参数的形式被拒绝（`Wsl/Service/E_INVALIDARG`）。
 - **`--shell-type` 严格校验**：只接受精确小写 `none` / `standard` / `login`，`noprofile` 与任意大小写变体（`STANDARD`、`Login` 等）在解析阶段拒绝；`--shell-type none` 不带命令在连接服务前被拒绝；`--shell-type=…` 等号写法按无效选项拒绝（与 `wsl.exe` 实测一致）。
 
+### 列表/状态优先级与组合修正（0.16 新增）
+
+按本机 `wsl.exe` 3.0.1.0 实测修正 `--status` / `--version` 与 `--list` 的组合边界：
+
+- **`--status` / `--version` / `-v` 立即生效并忽略后续参数**：`rwsl --status --help`、`--status --version` 输出状态；`rwsl --version --help`、`-v --help` 输出版本信息；不再被后面的 `--help` 或 `--list` 覆盖（此前 `--status --help` 会打印帮助并退出 -1）。
+- **`-l --running -v` 与 `wsl.exe` 一致忽略 `--running`**：请求详细表格时仍列出全部发行版（`-l -v --running` 同理）；`-l --running -q` 仍只输出正在运行的发行版名称。
+- **quiet+verbose 组合按实机拒绝**：`-l -q -v`、`-l -qv`、`-l -vq`、`-l --running -qv` 等打印帮助并以 -1 退出（修正 0.11 按 master 源码写成接受 `-qv` 的偏差）。
+- 新增 2 个单测覆盖状态/版本忽略尾随参数与 verbose 列表的 running 过滤边界（Windows 总计 96 个，Linux 76 个）。
+
 ### 空字符串选项值处理（0.15 新增）
 
 本机 `wsl.exe`（3.0.1.0）把空字符串 argv token 当作合法值传给后续逻辑，而不是当成“缺少参数”。0.15 对齐：
@@ -226,7 +235,7 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **拒绝所有 `--option=value` 等号写法**：WSL 的参数解析器只匹配独立的选项 token，值必须是下一个参数；`--distribution=…`、`--user=…`、`--cd=…`、`--shell-type=…`、`--format=…`、`--version=…`、`--set-sparse=…`、`--move=…`、`--set-default-user=…`、`--resize=…`、`--set-default=…`、`--terminate=…`、`--unregister=…`、`--set-default-version=…`、`--name=…`、`--type=…`、`--options=…`、`--partition=…`、`--shutdown=…` 以及 `--distribution-id=…`、`--debug-shell=…` 全部按无效选项拒绝。此前 `rwsl` 对其中一部分接受等号写法，与 `wsl.exe` 不一致。
 - **`--shutdown` 只接受 `--force`**：`--shutdown` 之后的 token 必须全部是 `--force`（可重复），任何位置参数或其他选项（如 `--shutdown --force x`、`--shutdown -d Ubuntu`、`--shutdown --help`）都被拒绝；`--force` 必须写在 `--shutdown` 之后，单独出现或写在前面（`--force --shutdown`）按无效顶层选项拒绝。
 - **带单个值的顶层动词**：`-s|--set-default`、`-t|--terminate`、`--unregister`、`--set-default-version` 补上取值解析，并新增 `--set-default` 的旧别名 `--setdefault`。（0.11 曾按 `master` 源码拒绝尾随参数；0.13 按本机 `wsl.exe` 3.0.1.0 实测改为忽略尾随参数，见 0.13 小节。）
-- **`--list` 组合短选项**：`-l -qv`、`--list -qvo` 这类由 `q` / `v` / `o` 组成的短选项簇按 `ArgumentParser` 的逐字符规则展开；`--list` 子解析器不再接受第二个 `-l` / `--list`（`-l -l` 被拒绝），`-qx` 等含未知字符的组合被拒绝。
+- **`--list` 组合短选项**：`-l -qv`、`--list -qvo` 这类由 `q` / `v` / `o` 组成的短选项簇按 `ArgumentParser` 的逐字符规则展开；`--list` 子解析器不再接受第二个 `-l` / `--list`（`-l -l` 被拒绝），`-qx` 等含未知字符的组合被拒绝。（本机 `wsl.exe` 3.0.1.0 实测 quiet+verbose 组合打印帮助并退出 -1，0.16 已按实机修正。）
 - **`--manage` 短别名**：补上 `wsl.h` 中定义的 `-m`（`--move`）与 `-r`（`--resize`），与已有的 `-s`（`--set-sparse`）一致；`--mount` 的 `-n` / `-t` / `-o` / `-p` 短别名继续保留（同出自 `wsl.h`，虽然 `wsl.exe --help` 未列出；0.12 起按实测移除 `-b`，只接受 `--bare`）。
 
 `rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--uninstall`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
@@ -337,7 +346,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 94 个单元测试（Linux 上跑 rwsl-cli 35 + rwsl-core 39 共 74 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 96 个单元测试（Linux 上跑 rwsl-cli 37 + rwsl-core 39 共 76 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -379,6 +388,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.14.0 的 `--cd` Windows 路径校验与所选发行版上下文在同一环境实测对照：`wsl --cd ~ -- pwd` / `--cd /tmp` 输出 `/home/ubuntu` / `/tmp`，`--cd C:\Windows` 输出 `/mnt/c/Windows`，`--cd C:/Windows/` 与 `--cd \\?\C:\Windows` 同样进入 `/mnt/c/Windows`，`--cd \\wsl.localhost\Ubuntu-24.04\tmp` 进入 `/tmp`；`wsl --cd C:\no\such\dir -- pwd` 与 `--cd \\wsl.localhost\Ubuntu-24.04\no\such -- pwd` 均退出 -1 报“系统找不到指定的路径 / ERROR_PATH_NOT_FOUND”，`--cd C:\Windows\System32\drivers\etc\hosts` 退出 -1 报“目录名称无效 / 0x8007010b”，`--cd C:Windows` 退出 -1 报“参数错误 / E_INVALIDARG”；Linux 不存在的路径 `/no/such/dir` 两边都记录 `chdir(/no/such/dir) failed 2`、输出 `/` 并退出 0。`rwsl` 0.14.0 debug 二进制：`--cd C:\no\such\dir` 退出 1 报 Windows directory not accessible（os error 3），`--cd ...\hosts` 退出 1 报 is not a directory，`--cd \\wsl.localhost\Ubuntu-24.04\no\such` 退出 1（os error 3），`--cd C:Windows` 退出 1 报非绝对 Windows 路径；`--cd ~` / `/tmp` / `C:\Windows` / `C:/Windows/` / `\\?\C:\Windows` / `\\wsl.localhost\Ubuntu-24.04\tmp` 分别输出 `/home/ubuntu` / `/tmp` / `/mnt/c/Windows` / `/mnt/c/Windows` / `/mnt/c/Windows` / `/tmp` 并退出 0；`--cd /no/such/dir` 与 `wsl.exe` 一样回退 `/` 且退出 0。
 
 - 0.15.0 的空字符串选项值在同一环境实测对照（`wsl.exe` 3.0.1.0 vs `rwsl` 0.15.0 debug 二进制）：`wsl -d "" -- id` → 分发不存在，`rwsl -d "" -- id` → `GetDistributionId failed (0x80070057)` 退出 1；`wsl -u "" -- id` → “找不到用户 / WSL_E_USER_NOT_FOUND”，`rwsl -u "" -- id` → `the specified user does not exist inside the distribution` 退出 1（修复了此前空用户名被 COM 当作默认用户、以 ubuntu 身份成功执行的偏差）；`wsl --cd "" -- pwd` / `--shell-type "" -- echo hi` / `--distribution-id "" -- id` 均报参数错误，`rwsl` 对应 `--cd ""` 路径错误、`--shell-type ""` 无效外壳类型、`--distribution-id ""` 无效 GUID，均退出 1；`wsl --set-default ""` / `--export "" out.tar` / `--manage "" --compact` 均进入服务层报错，`rwsl` 同样进入服务层退出 1 且 `--status` 确认默认发行版仍为 Ubuntu-24.04；`rwsl -u ubuntu -- id -un` 输出 `ubuntu` 退出 0。
+
+- 0.16.0 的列表/状态组合在同一环境对照 `wsl.exe` 3.0.1.0 实测：`wsl --status --help` / `--status --version` 输出状态并退出 0，`wsl --version --help` / `-v --help` / `--version --status` 输出版本并退出 0；`wsl -l --running -v` 与 `-l -v --running` 输出含 Stopped 发行版的完整详细表；`wsl -l -q -v` / `-l -qv` / `-l -vq` / `-l --running -qv` 打印帮助并退出 -1；`rwsl` 0.16.0 debug 二进制逐项对齐（状态/版本立即生效、`-l --running -v` 显示全部详细表格、`-l --running -q` 仅运行中名称、quiet+verbose 帮助 + -1），`cargo test --workspace` 96 个测试通过、clippy 无警告。
 
 ## 许可
 
