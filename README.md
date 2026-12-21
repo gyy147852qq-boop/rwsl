@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.21.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.22.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -374,6 +374,23 @@ python tests/interop_e2e.py --mode pipe --impl both    # rwsl.exe 与 wsl.exe �
 python tests/interop_e2e.py --mode conpty --rwsl target\debug\rwsl.exe
 ```
 
+## 发布验收摘要（0.22.0）
+
+0.22.0 是本轮真机对齐的发布验收版：运行时代码与 0.21.0 相同，补充了验收汇总并重新走完 CI/Release 流程。对照环境为 Windows 11 25H2（build 26200）+ WSL 3.0.1.0，主要验收项如下：
+
+| 项目 | 结果 | 说明 |
+|---|---|---|
+| T1 列表与状态 | 通过 | `--status` / `--version` / `-v` 立即生效；`-l --running -v` 显示完整详细表；quiet+verbose 打印帮助并退出 -1 |
+| T2 `rwslpath` 与 `--cd` | 通过 | 空输入、根相对路径、扩展 UNC、相对路径规范化与字面反斜杠转义对齐；`--cd` UNC 翻译失败时警告并回退主目录 |
+| T3 `--import-in-place` 成功路径 | 人工待验 | 错误路径真机通过；系统安全策略禁止磁盘分区/格式化，无法自动创建小型 ext4 VHDX，成功注册路径未验证（见“已知限制”） |
+| T4 `--export/--import --vhd` | 通过 | 关闭发行版后导出 5,608,833,024 字节 VHDX、隔离导入启动注销成功；运行中导出返回 `ERROR_SHARING_VIOLATION` / `0x80070020` 且不留半成品 |
+| T5 `--system` 交互式 shell | 通过 | ConPTY 下默认用户 `wslg`、`-u root`、登录 bash、24×100 尺寸、退出码 17/23 透传均与 `wsl.exe` 一致 |
+| T6 互操作端到端回归 | 通过 | `tests/interop_e2e.py`：pipe 模式 `rwsl` 与 `wsl.exe` 各 5/5；普通桌面 `--mode all` 下 `rwsl` 10/10（pipe 5 + ConPTY 5） |
+| T7 CLI 帮助与参数边界 | 通过 | 已实现/未实现动词的帮助、缺参、尾随参数行为对齐；解析错误流与部分前置校验顺序差异记入已知限制 |
+| T8 发布验收 | 通过 | 97 项单元测试、clippy `-D warnings`、Windows 构建与 GitHub Release 工作流成功；Release 资产包含 `rwsl.exe`、`rwslpath.exe`、README 与 LICENSE |
+
+验收结论：`rwsl` 的已实现用户态命令、路径转换、发行版管理、VHD 导入导出、交互式 `--system` 与 Windows 互操作路径均已在真机通过验证；唯一未完成的 T3 成功路径依赖人工准备小型 ext4 VHDX。
+
 ## 已知限制
 
 - 尚未实现：`--install` / `--update` / `--uninstall` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd`；
@@ -417,6 +434,8 @@ python tests/interop_e2e.py --mode conpty --rwsl target\debug\rwsl.exe
 - 0.18.0 的 CLI 动词帮助 / 缺参 / 尾随参数 / 未实现提示审计在同一环境对照 `wsl.exe` 3.0.1.0 实测：`--export` 缺位置参数（0 或 1 个，含只带 `--format`）、`--mount` 缺磁盘、`--import-in-place` 位置参数数量不为 0 或 2 时均打印顶层帮助并退出 -1；`--import-in-place` 的两个任意 token（含 `--vhd` 这类选项形态）原样交给服务层；`--export` / `--import` / `--manage` / `--mount` 多余位置参数报 `Invalid command line option: <多出的 token>`；`--export --help` / `--import --help` / `--mount --help` / `--manage --help` 仍在动词内报无效选项；`--unmount --help` 继续把整段余下参数当作磁盘路径；`--install` / `--update` / `--uninstall` / `--web-download` / `--no-distribution` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd` 全部消费尾随参数（包括 `--help`）并输出未实现提示，不会误触发帮助或选项解析。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。残余差异：解析错误仍是 stderr + 退出 1（`wsl.exe` 为本地化 stdout + -1）；`--import` 缺参在 `wsl.exe` 为服务层 `Wsl/E_INVALIDARG`，`--set-version` 仅 1 个参数时先按发行版名查询，`--manage` 缺 action 在 `wsl.exe` 先查发行版是否存在；这些前置校验顺序差异未逐字复制。
 
 - 0.19.0 的 `--export --vhd` / `--import --vhd` 在同一环境（Windows 11 25H2 + WSL 3.0.1.0）真机端到端验证：`wsl --shutdown` 后 `wsl.exe --export Ubuntu-24.04 ubuntu-wsl.vhdx --vhd` 与 `rwsl --export Ubuntu-24.04 ubuntu-rwsl.vhdx --vhd` 均退出 0 并输出“操作成功完成。”，两份 VHDX 均为 5,608,833,024 字节、文件头 `vhdxfile`（先 `wsl --terminate` 仍报共享冲突，说明需 `wsl --shutdown` 释放文件句柄）；`rwsl --import rwsl-vhd-test-a <目录> ubuntu-rwsl.vhdx --vhd` 创建隔离发行版成功，`rwsl -d rwsl-vhd-test-a -- sh -c 'echo "U=$(id -un) H=$(hostname)"'` 输出 `U=ubuntu H=DESKTOP-9D23LEN`、退出 0，随后 `rwsl --terminate` / `rwsl --unregister` 清理成功；运行中导出时 `wsl.exe` 报 `Wsl/Service/ERROR_SHARING_VIOLATION`（退出 -1），`rwsl` 报 `ExportDistribution failed (0x80070020)`（退出 1）且不留下半成品文件。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。
+
+- 0.22.0 发布验收版：汇总 0.16.0–0.21.0 真机对齐结果，运行时代码与 0.21.0 相同；`cargo test --workspace --locked` 97 项测试通过、`cargo clippy --workspace --all-targets -- -D warnings` 通过；重新触发 GitHub Actions 的 CI 与 Release，并验证 Release 资产 `rwsl-v0.22.0-windows-x64.zip` 解压后的 `rwsl.exe --version` 输出 `rwsl 0.22.0`。已知未完成项仅 T3：系统安全策略禁止磁盘分区/格式化，无法自动创建小型 ext4 VHDX，`--import-in-place` 成功路径待人工准备测试盘验证。
 
 - 0.21.0 新增可重复的 Windows 互操作端到端回归脚本 `tests/interop_e2e.py`（pipe + ConPTY）。在 Windows 11 25H2 + WSL 3.0.1.0 真机验证：`--mode pipe --impl both` 下 `rwsl` 与 `wsl.exe` 各 5/5 通过（退出码 7 透传、stdout/stderr 分离、stdin `got:hello-stdin` 与退出码 3、Linux 管道 `findstr`、WSLENV 共享 `FOO=bar`、`/p` 路径翻译为 `C:\Windows`、未设置 WSLENV 的变量不泄漏）；在 `explorer.exe` 启动的普通桌面上下文（pywinpty 3.1.2，初始 24×100）运行 `--mode all`，`rwsl` 10/10 通过（ConPTY：`echo conpty-ok` 输出 VT 序列且退出码 5、stdout/stderr 合流为 `out-line`/`err-line`、向 `prompt:` 写入 `hello\r\n` 得到 `got:hello` 且退出码 3、PowerShell 先读到 24×100 后运行中 resize 到 35×111 读到 `111`/`35` 且退出码 4、WSLENV 共享与 `/p` 路径翻译为 `C:\Windows`，输出无 `falling back to pipe mode`）。同一 ConPTY 模式在受限 agent 进程树中运行时会检测到 `CreatePseudoConsole failed` 并 5/5 明确失败（提示切到普通桌面）；`--impl wsl --mode conpty` 在本机 pywinpty 外层 ConPTY 下运行 `.exe` 会挂起无输出（`wsl.exe` 的非互操作 Linux 命令与 `--system` 正常），因此 ConPTY 自动回归以 `rwsl` 为对象，未观察到 `rwsl` 侧需要修改的偏差。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。
 - 0.20.0 的 `--system` 交互式默认 shell 在同一环境（Windows 11 25H2 + WSL 3.0.1.0）用 Windows ConPTY（pywinpty 3.1.2，pty 窗口 24×100）真机对照 `rwsl.exe` 与 `wsl.exe`：无命令启动默认为 WSLg 系统发行版的登录 bash（提示符 `wslg [ /mnt/c/... ]$`，`U=wslg`、`HOME=/home/wslg`、`SHELL=/bin/bash`、`ARGV0=-bash`、`stty size` 为 `24 100`）；`--system -u root` 提示符为 `root@DESKTOP-9D23LEN [ ... ]#`（`U=root`、`HOME=/root`、`ARGV0=-bash`、尺寸 `24 100`）；向 pty 输入 `echo __READY__`、用户/环境查询与 `exit 17` / `exit 23` 后，两端都输出 `logout` 并以对应退出码退出（0x11 / 0x17），启动时的 `wsl: Failed to mount Y:\, see dmesg for more details.` 无害警告也一致。交互式路径未发现需要修改 `rwsl` 的偏差。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。
