@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.10.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.11.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -183,6 +183,16 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **`-e` / `--exec` 边界**：`-e` / `--exec` 后面没有任何 token 时在解析阶段报错（对应 `wsl.exe` 的 `Wsl/E_INVALIDARG`）；`-e ""` 与 `wsl.exe` 一样无输出并退出 0；`-e "" x` 这种空命令名带参数的形式被拒绝（`Wsl/Service/E_INVALIDARG`）。
 - **`--shell-type` 严格校验**：只接受精确小写 `none` / `standard` / `login`，`noprofile` 与任意大小写变体（`STANDARD`、`Login` 等）在解析阶段拒绝；`--shell-type none` 不带命令在连接服务前被拒绝；`--shell-type=…` 等号写法按无效选项拒绝（与 `wsl.exe` 实测一致）。
 
+### 命令行解析严格对齐（0.11 新增）
+
+对照 `microsoft/WSL` 的 `src/windows/inc/wsl.h` 与 `src/shared/inc/CommandLine.h`（`ArgumentParser`），补齐并收紧以下解析规则：
+
+- **拒绝所有 `--option=value` 等号写法**：WSL 的参数解析器只匹配独立的选项 token，值必须是下一个参数；`--distribution=…`、`--user=…`、`--cd=…`、`--shell-type=…`、`--format=…`、`--version=…`、`--set-sparse=…`、`--move=…`、`--set-default-user=…`、`--resize=…`、`--set-default=…`、`--terminate=…`、`--unregister=…`、`--set-default-version=…`、`--name=…`、`--type=…`、`--options=…`、`--partition=…`、`--shutdown=…` 以及 `--distribution-id=…`、`--debug-shell=…` 全部按无效选项拒绝。此前 `rwsl` 对其中一部分接受等号写法，与 `wsl.exe` 不一致。
+- **`--shutdown` 只接受 `--force`**：`--shutdown` 之后的 token 必须全部是 `--force`（可重复），任何位置参数或其他选项（如 `--shutdown --force x`、`--shutdown -d Ubuntu`、`--shutdown --help`）都被拒绝；`--force` 必须写在 `--shutdown` 之后，单独出现或写在前面（`--force --shutdown`）按无效顶层选项拒绝。
+- **带单个值的顶层动词禁止尾随参数**：`-s|--set-default`、`-t|--terminate`、`--unregister`、`--set-default-version` 在取值后再出现任何 token 都按无效选项拒绝（对应 `ValidateNoMoreArguments`）；同时补上 `--set-default` 的旧别名 `--setdefault`。
+- **`--list` 组合短选项**：`-l -qv`、`--list -qvo` 这类由 `q` / `v` / `o` 组成的短选项簇按 `ArgumentParser` 的逐字符规则展开；`--list` 子解析器不再接受第二个 `-l` / `--list`（`-l -l` 被拒绝），`-qx` 等含未知字符的组合被拒绝。
+- **`--manage` 短别名**：补上 `wsl.h` 中定义的 `-m`（`--move`）与 `-r`（`--resize`），与已有的 `-s`（`--set-sparse`）一致；`--mount` 的 `-b` / `-n` / `-t` / `-o` / `-p` 短别名继续保留（同出自 `wsl.h`，虽然 `wsl.exe --help` 未列出）。
+
 `rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
@@ -291,7 +301,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 87 个单元测试（Linux 上跑 rwsl-cli 28 + rwsl-core 39 共 67 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 89 个单元测试（Linux 上跑 rwsl-cli 30 + rwsl-core 39 共 69 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -323,6 +333,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.8.0 新增的完整版本信息与选项解析对齐在同一环境真机验证：`rwsl --version` 输出 `rwsl 0.8.0` + 7 行（WSL 3.0.1.0 / 内核 6.18.40.1-1 / WSLg 1.0.79 / MSRDC 1.2.7214 / Direct3D 1.611.1-81528511 / DXCore 10.0.26100.1-240331-1435.ge-release / Windows 10.0.26200.8457），后 7 行与 `wsl.exe --version` **逐行完全一致**；`rwsl -v` 同样输出版本表且与 `wsl.exe --version` 对齐；`rwsl -v -l`、`rwsl -d Ubuntu-24.04 -v`、`rwsl -v -l -q` 均输出版本表，`rwsl -l -v` 为详细列表，`rwsl -l -q -v` 为帮助 + 退出 -1；`rwsl --verbose`、`-q`、`--all`、`-o`、`--online`、`-l --status`、`-l --version` 均报无效选项，`rwsl --status -l` 输出状态；`rwsl -l -o` / `rwsl -l -o -q` / `rwsl -l -o --all` 行为回归不变（`rwsl -l -o` 仍与 `wsl.exe -l -o` 逐行一致）。
 
 - 0.10.0 新增的 `--debug-shell` 与 `-e` / `--shell-type` 解析边界在同一环境真机对照 `wsl.exe`（3.0.1.0，中文系统，普通权限）：`rwsl --debug-shell`、`--debug-shell x`、`--debug-shell --bad`、`--debug-shell -d Ubuntu-24.04`、`--debug-shell --help` 的 stdout 文本与退出码 1 均与 `wsl.exe` 一致（仅程序名按 `rwsl.exe` 提示），`--debug-shell=1` 被拒绝；`-e` / `--exec` 无后续参数、`-d Ubuntu-24.04 -e` 在解析阶段拒绝，`-e ""` / `--exec ""` 无输出退出 0，`-e "" x` / `--exec "" x` 被拒绝；`--shell-type bogus|noprofile|STANDARD|Login` 与 `--shell-type none`（不带命令、带 `-d` 或带空 `--`）全部被拒绝，`--shell-type none -- echo hi`、`standard echo hi`、`login echo hi` 正常执行，`--shell-type=…` 等号写法被拒绝。解析错误的提示文本与输出流（`rwsl` 为 stderr + 退出 1，`wsl.exe` 为本地化 stdout + -1）仍保持 rwsl 自己的风格，未逐字对齐；管理员连接调试管道的成功路径未在本机验证（见已知限制）。
+
+- 0.11.0 的命令行解析收紧与 `wsl.exe`（3.0.1.0）实机抽样 + `microsoft/WSL` 源码（`wsl.h` / `CommandLine.h`）对齐：实机确认 `wsl.exe` 拒绝 `--distribution=…` / `--user=…` / `--cd=…` / `--user=` / `--shell-type=…` / `--debug-shell=1` 等号写法，并拒绝 `--shutdown --force x`；其余边界（各子命令等号形式、`--shutdown` 只允许 `--force`、`--force` 不可前置、`--set-default` / `--terminate` / `--unregister` / `--set-default-version` 禁尾随参数、`--setdefault` 别名、`-l -qv` 组合短选项与 `-l -l` 拒绝、`--manage -m/-r`、`--mount -b/-n/-t/-o/-p`）按同一版本 WSL 源码实现并由 30 个 CLI 单元测试覆盖；0.11.0 发布前本地电脑处于离线状态，未在 0.11.0 二进制上重新逐条执行 `wsl.exe` 对照（Windows 构建与测试由 GitHub Actions 完成）。
 
 ## 许可
 

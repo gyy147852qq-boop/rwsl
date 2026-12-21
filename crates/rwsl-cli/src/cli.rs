@@ -199,8 +199,24 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
         }
 
         if list_mode {
+            // wsl.exe's argument parser accepts grouped short flags for the
+            // boolean list modifiers, e.g. `wsl -l -qv` or `wsl -l -qvo`.
+            if tok.starts_with('-') && !tok.starts_with("--") && tok.len() > 2 {
+                if tok[1..].chars().all(|c| matches!(c, 'q' | 'v' | 'o')) {
+                    for c in tok[1..].chars() {
+                        match c {
+                            'q' => o.list_quiet = true,
+                            'v' => o.list_verbose = true,
+                            'o' => o.list_online = true,
+                            _ => unreachable!(),
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+                return Err(ParseError(format!("Invalid command line option: {tok}")));
+            }
             match tok {
-                "-l" | "--list" => {}
                 "--all" => o.list_all = true,
                 "--running" => o.list_running = true,
                 "-q" | "--quiet" => o.list_quiet = true,
@@ -256,15 +272,25 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 let value = take_value(args, &mut i, tok)?;
                 o.shell_type = Some(parse_shell_type(&value)?);
             }
-            "-s" | "--set-default" => o.set_default = Some(take_value(args, &mut i, tok)?),
-            "-t" | "--terminate" => o.terminate = Some(take_value(args, &mut i, tok)?),
+            "-s" | "--set-default" | "--setdefault" => {
+                o.set_default = Some(take_final_value(args, &mut i, tok)?);
+            }
+            "-t" | "--terminate" => {
+                o.terminate = Some(take_final_value(args, &mut i, tok)?);
+            }
             "--shutdown" => {
+                // `--shutdown` has its own sub-parser that accepts only
+                // `--force`; anything else (including a command) is rejected.
                 o.shutdown = true;
                 i += 1;
-            }
-            "--force" => {
-                o.shutdown_force = true;
-                i += 1;
+                while i < args.len() {
+                    if args[i] == "--force" {
+                        o.shutdown_force = true;
+                        i += 1;
+                    } else {
+                        return Err(ParseError(format!("Invalid command line option: {}", args[i])));
+                    }
+                }
             }
             "-l" | "--list" => {
                 o.list = true;
@@ -289,8 +315,12 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 o.help = true;
                 i += 1;
             }
-            "--set-default-version" => o.set_default_version = Some(take_value(args, &mut i, tok)?),
-            "--unregister" => o.unregister = Some(take_value(args, &mut i, tok)?),
+            "--set-default-version" => {
+                o.set_default_version = Some(take_final_value(args, &mut i, tok)?);
+            }
+            "--unregister" => {
+                o.unregister = Some(take_final_value(args, &mut i, tok)?);
+            }
             "--export" => {
                 o.export = Some(parse_export(&args[i + 1..])?);
                 return Ok(o);
@@ -323,26 +353,6 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 o.unsupported = Some(other.to_string());
                 i += 1;
             }
-            other if other.starts_with("--") && other.contains('=') => {
-                let (flag, value) = other.split_once('=').unwrap();
-                let value = value.to_string();
-                match flag {
-                    "--distribution" => {
-                        if o.distro.is_some() || o.distro_id.is_some() {
-                            return Err(ParseError("Distribution name already set".into()));
-                        }
-                        o.distro = Some(value);
-                    }
-                    "--user" => o.user = Some(value),
-                    "--cd" => o.cd = Some(value),
-                    "--set-default" => o.set_default = Some(value),
-                    "--terminate" => o.terminate = Some(value),
-                    "--set-default-version" => o.set_default_version = Some(value),
-                    "--unregister" => o.unregister = Some(value),
-                    _ => return Err(ParseError(format!("Invalid command line option: {other}"))),
-                }
-                i += 1;
-            }
             other if other.starts_with('-') && other.len() > 1 => {
                 return Err(ParseError(format!("Invalid command line option: {other}")));
             }
@@ -353,9 +363,6 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
         }
     }
 
-    if o.shutdown_force && !o.shutdown {
-        return Err(ParseError("Invalid command line option: --force".into()));
-    }
     if o.shell_type.as_deref() == Some("none") && o.command.is_empty() && o.import.is_none() {
         return Err(ParseError("--shell-type none requires a command".into()));
     }
@@ -388,6 +395,17 @@ fn take_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, Pars
     }
     let value = args[*i + 1].clone();
     *i += 2;
+    Ok(value)
+}
+
+/// Like [`take_value`], but also rejects any trailing arguments: used for
+/// verbs that `wsl.exe` validates with `ValidateNoMoreArguments`
+/// (`--set-default`, `--terminate`, `--unregister`, `--set-default-version`).
+fn take_final_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, ParseError> {
+    let value = take_value(args, i, flag)?;
+    if *i < args.len() {
+        return Err(ParseError(format!("Invalid command line option: {}", args[*i])));
+    }
     Ok(value)
 }
 
@@ -446,9 +464,6 @@ fn parse_export(args: &[String]) -> Result<ExportOptions, ParseError> {
         } else if tok == "--format" {
             let value = take_value(args, &mut i, tok)?;
             parse_export_format(&value, &mut flags, &mut tar_format_set)?;
-        } else if let Some(value) = tok.strip_prefix("--format=") {
-            parse_export_format(value, &mut flags, &mut tar_format_set)?;
-            i += 1;
         } else if is_option(tok) {
             return Err(ParseError(format!("Invalid command line option: {tok}")));
         } else {
@@ -488,9 +503,6 @@ fn parse_import(args: &[String]) -> Result<ImportOptions, ParseError> {
         } else if tok == "--version" {
             let value = take_value(args, &mut i, tok)?;
             version = parse_wsl_version(&value)?;
-        } else if let Some(value) = tok.strip_prefix("--version=") {
-            version = parse_wsl_version(value)?;
-            i += 1;
         } else if is_option(tok) {
             return Err(ParseError(format!("Invalid command line option: {tok}")));
         } else {
@@ -549,28 +561,16 @@ fn parse_manage(args: &[String]) -> Result<ManageOptions, ParseError> {
         if tok == "--set-sparse" || tok == "-s" {
             let value = take_value(args, &mut i, tok)?;
             sparse = Some(parse_bool(&value)?);
-        } else if let Some(value) = tok.strip_prefix("--set-sparse=") {
-            sparse = Some(parse_bool(value)?);
-            i += 1;
         } else if tok == "--allow-unsafe" {
             allow_unsafe = true;
             i += 1;
-        } else if tok == "--move" {
+        } else if tok == "--move" || tok == "-m" {
             mv = Some(take_value(args, &mut i, tok)?);
-        } else if let Some(value) = tok.strip_prefix("--move=") {
-            mv = Some(value.to_string());
-            i += 1;
         } else if tok == "--set-default-user" {
             default_user = Some(take_value(args, &mut i, tok)?);
-        } else if let Some(value) = tok.strip_prefix("--set-default-user=") {
-            default_user = Some(value.to_string());
-            i += 1;
-        } else if tok == "--resize" {
+        } else if tok == "--resize" || tok == "-r" {
             let value = take_value(args, &mut i, tok)?;
             resize = Some(parse_resize_size(&value)?);
-        } else if let Some(value) = tok.strip_prefix("--resize=") {
-            resize = Some(parse_resize_size(value)?);
-            i += 1;
         } else if tok == "--compact" {
             compact = true;
             i += 1;
@@ -653,19 +653,7 @@ fn parse_mount(args: &[String]) -> Result<MountOptions, ParseError> {
                 partition = parse_partition(&value)?;
             }
             _ => {
-                if let Some((flag, value)) = tok.split_once('=') {
-                    if value.is_empty() {
-                        return Err(ParseError(format!("Missing value for option: {flag}")));
-                    }
-                    match flag {
-                        "--name" => name = Some(value.to_string()),
-                        "--type" => fs_type = Some(value.to_string()),
-                        "--options" => options = Some(value.to_string()),
-                        "--partition" => partition = parse_partition(value)?,
-                        _ => return Err(ParseError(format!("Invalid command line option: {tok}"))),
-                    }
-                    i += 1;
-                } else if is_option(tok) {
+                if is_option(tok) {
                     return Err(ParseError(format!("Invalid command line option: {tok}")));
                 } else if disk.is_none() {
                     disk = Some(tok.to_string());
@@ -741,15 +729,44 @@ mod tests {
     }
 
     #[test]
-    fn equals_form_and_modifiers() {
-        let o = p(&["--distribution=Ubuntu-24.04", "--user", "root", "--cd=/tmp", "--shell-type", "login", "ls"]);
+    fn options_with_values_and_modifiers() {
+        let o = p(&["--distribution", "Ubuntu-24.04", "--user", "root", "--cd", "/tmp", "--shell-type", "login", "ls"]);
         assert_eq!(o.distro.as_deref(), Some("Ubuntu-24.04"));
         assert_eq!(o.user.as_deref(), Some("root"));
         assert_eq!(o.cd.as_deref(), Some("/tmp"));
         assert_eq!(o.shell_type.as_deref(), Some("login"));
         assert_eq!(o.command, vec!["ls"]);
-        // wsl.exe rejects the `--shell-type=…` equals form as an option.
-        assert!(parse(&["--shell-type=login".into(), "ls".into()]).is_err());
+    }
+
+    #[test]
+    fn equals_forms_are_rejected_everywhere() {
+        // wsl.exe's CommandLine.h parser only matches the exact option token
+        // followed by a separate value; `--name=value` is never accepted.
+        for args in [
+            vec!["--distribution=Ubuntu-24.04", "ls"],
+            vec!["--user=root", "ls"],
+            vec!["--cd=/tmp", "ls"],
+            vec!["--shell-type=login", "ls"],
+            vec!["--set-default=Ubuntu"],
+            vec!["--terminate=Ubuntu"],
+            vec!["--unregister=Ubuntu"],
+            vec!["--set-default-version=2"],
+            vec!["--distribution-id={c5038509-52a8-4103-92b5-2009af74e2ba}"],
+            vec!["--shutdown=--force"],
+            vec!["--export", "Ubuntu", "u.tar", "--format=tar"],
+            vec!["--import", "T", "D", "f", "--version=2"],
+            vec!["--manage", "Ubuntu", "--set-sparse=true"],
+            vec!["--manage", "Ubuntu", "--move=D:\\WSL\\New"],
+            vec!["--manage", "Ubuntu", "--set-default-user=bob"],
+            vec!["--manage", "Ubuntu", "--resize=40GB"],
+            vec!["--mount", "d.vhd", "--name=x"],
+            vec!["--mount", "d.vhd", "--type=xfs"],
+            vec!["--mount", "d.vhd", "--options=ro"],
+            vec!["--mount", "d.vhd", "--partition=1"],
+        ] {
+            let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            assert!(parse(&owned).is_err(), "should reject equals form: {args:?}");
+        }
     }
 
     #[test]
@@ -758,6 +775,17 @@ mod tests {
         assert!(o.list && o.list_verbose && o.list_running && !o.list_quiet);
         let o = p(&["-l", "-q"]);
         assert!(o.list && o.list_quiet);
+        // Grouped short flags after --list (wsl.exe's ArgumentParser treats
+        // every boolean short flag in a `-xyz` cluster as set).
+        let o = p(&["-l", "-qv"]);
+        assert!(o.list && o.list_quiet && o.list_verbose);
+        let o = p(&["--list", "-qvo", "--running"]);
+        assert!(o.list_quiet && o.list_verbose && o.list_online && o.list_running);
+        // `-l`/`--list` is not accepted again inside the list sub-parser.
+        assert!(parse(&["-l".into(), "-l".into()]).is_err());
+        assert!(parse(&["--list".into(), "--list".into()]).is_err());
+        assert!(parse(&["-l".into(), "-qx".into()]).is_err());
+        assert!(parse(&["-l".into(), "-q-v".into()]).is_err());
     }
 
     #[test]
@@ -805,6 +833,33 @@ mod tests {
         // Top-level options before --list keep working like wsl.exe.
         let o = p(&["--status", "-l"]);
         assert!(o.status && o.list);
+    }
+
+    #[test]
+    fn final_value_verbs_reject_trailing_arguments() {
+        // wsl.exe validates these verbs with ValidateNoMoreArguments.
+        let o = p(&["-s", "Ubuntu"]);
+        assert_eq!(o.set_default.as_deref(), Some("Ubuntu"));
+        let o = p(&["--setdefault", "Ubuntu"]);
+        assert_eq!(o.set_default.as_deref(), Some("Ubuntu"));
+        assert_eq!(p(&["--set-default", "Ubuntu"]).set_default.as_deref(), Some("Ubuntu"));
+        assert_eq!(p(&["-t", "Ubuntu"]).terminate.as_deref(), Some("Ubuntu"));
+        assert_eq!(p(&["--unregister", "Ubuntu"]).unregister.as_deref(), Some("Ubuntu"));
+        assert_eq!(p(&["--set-default-version", "2"]).set_default_version.as_deref(), Some("2"));
+
+        for args in [
+            vec!["-s", "Ubuntu", "extra"],
+            vec!["--setdefault", "Ubuntu", "extra"],
+            vec!["--set-default", "Ubuntu", "extra"],
+            vec!["-t", "Ubuntu", "extra"],
+            vec!["--terminate", "Ubuntu", "extra"],
+            vec!["--unregister", "Ubuntu", "extra"],
+            vec!["--set-default-version", "2", "extra"],
+            vec!["--set-default-version", "2", "--force"],
+        ] {
+            let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            assert!(parse(&owned).is_err(), "trailing arg should be rejected: {args:?}");
+        }
     }
 
     #[test]
@@ -856,9 +911,17 @@ mod tests {
 
         let o = p(&["--shutdown", "--force"]);
         assert!(o.shutdown && o.shutdown_force);
-        let o = p(&["--force", "--shutdown"]);
+        let o = p(&["--shutdown", "--force", "--force"]);
         assert!(o.shutdown && o.shutdown_force);
+        // `--shutdown` only accepts `--force`; `--force` is not a top-level
+        // option and any trailing token is rejected (matches wsl.exe).
+        assert!(parse(&["--force".into(), "--shutdown".into()]).is_err());
         assert!(parse(&["--force".into()]).is_err());
+        assert!(parse(&["--shutdown".into(), "x".into()]).is_err());
+        assert!(parse(&["--shutdown".into(), "--force".into(), "x".into()]).is_err());
+        assert!(parse(&["--shutdown".into(), "-d".into(), "Ubuntu".into()]).is_err());
+        assert!(parse(&["--shutdown".into(), "--help".into()]).is_err());
+        assert!(parse(&["--shutdown=false".into()]).is_err());
     }
 
     #[test]
@@ -951,15 +1014,25 @@ mod tests {
         assert_eq!(o.options.as_deref(), Some("ro"));
         assert_eq!(o.name.as_deref(), Some("data"));
 
-        let o = p(&["--mount", "--bare", "-p", "1", "--name=my disk", "--type=xfs", "--options=noatime", "d.vhd", "--vhd"])
-            .mount
-            .unwrap();
+        let o = p(&[
+            "--mount", "--bare", "-p", "1", "--name", "my disk", "--type", "xfs", "--options", "noatime", "d.vhd", "--vhd",
+        ])
+        .mount
+        .unwrap();
         assert!(o.bare && o.vhd);
         assert_eq!(o.partition, 1);
         assert_eq!(o.name.as_deref(), Some("my disk"));
         assert_eq!(o.fs_type.as_deref(), Some("xfs"));
         assert_eq!(o.options.as_deref(), Some("noatime"));
         assert_eq!(o.disk, "d.vhd");
+
+        // Short aliases from WSL's wsl.h: -b, -n, -t, -o, -p.
+        let o = p(&["--mount", "d.vhd", "-b", "-n", "data", "-t", "ext4", "-o", "ro", "-p", "2"]).mount.unwrap();
+        assert!(o.bare);
+        assert_eq!(o.name.as_deref(), Some("data"));
+        assert_eq!(o.fs_type.as_deref(), Some("ext4"));
+        assert_eq!(o.options.as_deref(), Some("ro"));
+        assert_eq!(o.partition, 2);
 
         assert!(parse(&["--mount".into()]).is_err());
         assert!(parse(&["--mount".into(), "d.vhd".into(), "--partition".into(), "x".into()]).is_err());
@@ -991,8 +1064,9 @@ mod tests {
         let o = p(&["--export", "Ubuntu", "u.tar", "--vhd"]).export.unwrap();
         assert_eq!(o.flags, EXPORT_FLAG_VHD);
 
-        let o = p(&["--export", "--format=tar.xz", "Ubuntu", "u.tar.xz"]).export.unwrap();
+        let o = p(&["--export", "--format", "tar.xz", "Ubuntu", "u.tar.xz"]).export.unwrap();
         assert_eq!(o.flags, EXPORT_FLAG_XZIP);
+        assert!(parse(&["--export".into(), "--format=tar.xz".into(), "Ubuntu".into(), "u.tar.xz".into()]).is_err());
         assert_eq!(p(&["--export", "Ubuntu", "u.tar", "--format", "tar"]).export.unwrap().flags, 0);
     }
 
@@ -1037,7 +1111,7 @@ mod tests {
         assert_eq!(o.distro, "Ubuntu");
         assert_eq!(o.action, ManageAction::SetSparse { sparse: true, allow_unsafe: false });
 
-        let o = p(&["--manage", "Ubuntu", "--set-sparse=false", "--allow-unsafe"]).manage.unwrap();
+        let o = p(&["--manage", "Ubuntu", "--set-sparse", "false", "--allow-unsafe"]).manage.unwrap();
         assert_eq!(o.action, ManageAction::SetSparse { sparse: false, allow_unsafe: true });
 
         // `wsl.exe --help` documents `--set-sparse, -s <true|false>`.
@@ -1049,6 +1123,15 @@ mod tests {
         assert_eq!(
             p(&["--manage", "Ubuntu", "--move", "D:\\WSL\\New"]).manage.unwrap().action,
             ManageAction::Move("D:\\WSL\\New".into())
+        );
+        // Short aliases from WSL's wsl.h: -m (--move), -r (--resize).
+        assert_eq!(
+            p(&["--manage", "Ubuntu", "-m", "D:\\WSL\\New"]).manage.unwrap().action,
+            ManageAction::Move("D:\\WSL\\New".into())
+        );
+        assert_eq!(
+            p(&["--manage", "Ubuntu", "-r", "40GB"]).manage.unwrap().action,
+            ManageAction::Resize(40 << 30)
         );
         assert_eq!(
             p(&["--manage", "Ubuntu", "--set-default-user", "bob"]).manage.unwrap().action,
