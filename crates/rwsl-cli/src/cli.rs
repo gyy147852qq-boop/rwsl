@@ -368,7 +368,15 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 return Ok(o);
             }
             "--export" => {
-                o.export = Some(parse_export(&args[i + 1..])?);
+                match parse_export(&args[i + 1..])? {
+                    Some(export) => o.export = Some(export),
+                    // Missing positionals makes installed wsl.exe print its
+                    // top-level usage and exit with -1.
+                    None => {
+                        o.help = true;
+                        return Ok(o);
+                    }
+                }
                 return Ok(o);
             }
             "--import" => {
@@ -376,7 +384,13 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 return Ok(o);
             }
             "--import-in-place" => {
-                o.import_in_place = Some(parse_import_in_place(&args[i + 1..])?);
+                match parse_import_in_place(&args[i + 1..])? {
+                    Some(import) => o.import_in_place = Some(import),
+                    None => {
+                        o.help = true;
+                        return Ok(o);
+                    }
+                }
                 return Ok(o);
             }
             "--set-version" => {
@@ -388,7 +402,14 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 return Ok(o);
             }
             "--mount" => {
-                o.mount = Some(parse_mount(&args[i + 1..])?);
+                match parse_mount(&args[i + 1..])? {
+                    Some(mount) => o.mount = Some(mount),
+                    // `wsl.exe --mount` without a disk prints top-level usage.
+                    None => {
+                        o.help = true;
+                        return Ok(o);
+                    }
+                }
                 return Ok(o);
             }
             "--unmount" => {
@@ -502,7 +523,10 @@ fn parse_export_format(
 }
 
 /// `--export <Distro> <FileName> [--vhd] [--format tar|tar.gz|tar.xz|vhd]`
-fn parse_export(args: &[String]) -> Result<ExportOptions, ParseError> {
+///
+/// `Ok(None)` means wsl.exe prints its top-level usage (fewer than two
+/// positionals), while excess positionals are an invalid option.
+fn parse_export(args: &[String]) -> Result<Option<ExportOptions>, ParseError> {
     let mut positionals: Vec<String> = Vec::new();
     let mut flags = 0u32;
     let mut tar_format_set = false;
@@ -522,10 +546,14 @@ fn parse_export(args: &[String]) -> Result<ExportOptions, ParseError> {
             i += 1;
         }
     }
-    if positionals.len() != 2 {
-        return Err(ParseError(
-            "--export expects <DistributionName> <FileName>".into(),
-        ));
+    if positionals.len() < 2 {
+        return Ok(None);
+    }
+    if positionals.len() > 2 {
+        return Err(ParseError(format!(
+            "Invalid command line option: {}",
+            positionals[2]
+        )));
     }
     let format_count = (flags & (EXPORT_FLAG_VHD | EXPORT_FLAG_GZIP | EXPORT_FLAG_XZIP))
         .count_ones()
@@ -537,11 +565,11 @@ fn parse_export(args: &[String]) -> Result<ExportOptions, ParseError> {
     }
     let file = positionals.remove(1);
     let distro = positionals.remove(0);
-    Ok(ExportOptions {
+    Ok(Some(ExportOptions {
         distro,
         file,
         flags,
-    })
+    }))
 }
 
 /// `--import <Distro> <InstallLocation> <FileName> [--version <1|2>] [--vhd]`
@@ -566,10 +594,16 @@ fn parse_import(args: &[String]) -> Result<ImportOptions, ParseError> {
             i += 1;
         }
     }
-    if positionals.len() != 3 {
+    if positionals.len() < 3 {
         return Err(ParseError(
             "--import expects <DistributionName> <InstallLocation> <FileName>".into(),
         ));
+    }
+    if positionals.len() > 3 {
+        return Err(ParseError(format!(
+            "Invalid command line option: {}",
+            positionals[3]
+        )));
     }
     let file = positionals.remove(2);
     let location = positionals.remove(1);
@@ -584,16 +618,22 @@ fn parse_import(args: &[String]) -> Result<ImportOptions, ParseError> {
 }
 
 /// `--import-in-place <Distro> <FileName>`
-fn parse_import_in_place(args: &[String]) -> Result<ImportInPlaceOptions, ParseError> {
-    if args.len() != 2 || is_option(&args[0]) || is_option(&args[1]) {
+///
+/// wsl.exe accepts two arbitrary tokens (even option-looking ones such as
+/// `--vhd`); with one or more than two tokens it prints top-level usage.
+fn parse_import_in_place(args: &[String]) -> Result<Option<ImportInPlaceOptions>, ParseError> {
+    if args.is_empty() {
         return Err(ParseError(
             "--import-in-place expects <DistributionName> <FileName>".into(),
         ));
     }
-    Ok(ImportInPlaceOptions {
+    if args.len() != 2 {
+        return Ok(None);
+    }
+    Ok(Some(ImportInPlaceOptions {
         distro: args[0].clone(),
         file: args[1].clone(),
-    })
+    }))
 }
 
 /// `--set-version <Distro> <Version>` (extra trailing tokens are ignored by
@@ -645,9 +685,7 @@ fn parse_manage(args: &[String]) -> Result<ManageOptions, ParseError> {
             distro = Some(tok.to_string());
             i += 1;
         } else {
-            return Err(ParseError(format!(
-                "Unexpected argument for --manage: {tok}"
-            )));
+            return Err(ParseError(format!("Invalid command line option: {tok}")));
         }
     }
     let Some(distro) = distro else {
@@ -699,7 +737,9 @@ fn parse_partition(value: &str) -> Result<u32, ParseError> {
 
 /// `--mount <Disk> [--vhd] [--bare] [--name|-n <name>] [--type|-t <type>]
 /// [--options|-o <options>] [--partition|-p <n>]`
-fn parse_mount(args: &[String]) -> Result<MountOptions, ParseError> {
+///
+/// `Ok(None)` when no disk was given (wsl.exe prints top-level usage).
+fn parse_mount(args: &[String]) -> Result<Option<MountOptions>, ParseError> {
     let mut disk: Option<String> = None;
     let mut vhd = false;
     let mut bare = false;
@@ -733,19 +773,15 @@ fn parse_mount(args: &[String]) -> Result<MountOptions, ParseError> {
                     disk = Some(tok.to_string());
                     i += 1;
                 } else {
-                    return Err(ParseError(format!(
-                        "Unexpected argument for --mount: {tok}"
-                    )));
+                    return Err(ParseError(format!("Invalid command line option: {tok}")));
                 }
             }
         }
     }
     let Some(disk) = disk else {
-        return Err(ParseError(
-            "--mount expects <Disk> [--vhd] [--bare] [--name <name>] [--type <type>] [--options <opts>] [--partition <n>]".into(),
-        ));
+        return Ok(None);
     };
-    Ok(MountOptions {
+    Ok(Some(MountOptions {
         disk,
         vhd,
         bare,
@@ -753,7 +789,7 @@ fn parse_mount(args: &[String]) -> Result<MountOptions, ParseError> {
         name,
         fs_type,
         options,
-    })
+    }))
 }
 
 /// `--unmount [<Disk>]` — `wsl.exe` hands the whole remaining command line to
@@ -1205,15 +1241,81 @@ mod tests {
             .unwrap();
         assert_eq!(o.distro, "Test");
         assert_eq!(o.file, "D:\\WSL\\ext4.vhdx");
-        assert!(parse(&["--import-in-place".into(), "Test".into()]).is_err());
-        assert!(parse(&[
-            "--import-in-place".into(),
-            "Test".into(),
-            "a.vhdx".into(),
-            "extra".into()
-        ])
-        .is_err());
-        assert!(parse(&["--import-in-place".into(), "Test".into(), "--vhd".into()]).is_err());
+        assert!(parse(&["--import-in-place".into()]).is_err());
+        // Wrong positional count prints top-level usage, matching wsl.exe.
+        assert!(p(&["--import-in-place", "Test"]).help);
+        assert!(p(&["--import-in-place", "--help"]).help);
+        assert!(p(&["--import-in-place", "Test", "a.vhdx", "extra"]).help);
+        // Two arbitrary tokens reach the service (even option-looking ones).
+        let o = p(&["--import-in-place", "Test", "--vhd"])
+            .import_in_place
+            .unwrap();
+        assert_eq!(o.distro, "Test");
+        assert_eq!(o.file, "--vhd");
+    }
+
+    #[test]
+    fn verb_audit_help_missing_and_trailing_arguments() {
+        // Top-level `--help` still wins until a verb parser is entered.
+        assert!(p(&["--help", "--export"]).help);
+
+        // Missing required positionals print usage for these verbs.
+        for args in [
+            vec!["--export"],
+            vec!["--export", "Distro"],
+            vec!["--export", "--vhd", "--format", "tar"],
+            vec!["--import-in-place", "Distro"],
+            vec!["--import-in-place", "--help"],
+            vec!["--import-in-place", "Distro", "file", "extra"],
+            vec!["--mount"],
+            vec!["--mount", "--vhd", "--bare"],
+        ] {
+            let o = p(&args);
+            assert!(o.help, "expected usage for {args:?}");
+            assert!(o.export.is_none() && o.import_in_place.is_none() && o.mount.is_none());
+        }
+
+        // Tokens that look like options after a verb are invalid options
+        // (not top-level help).
+        for args in [
+            vec!["--export", "--help"],
+            vec!["--import", "--help"],
+            vec!["--mount", "--help"],
+            vec!["--manage", "--help"],
+        ] {
+            let e = parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap_err();
+            assert_eq!(e.0, "Invalid command line option: --help", "{args:?}");
+        }
+
+        // Excess positionals are reported as invalid command line options.
+        for (args, bad) in [
+            (vec!["--export", "D", "f", "extra"], "extra"),
+            (vec!["--import", "D", "L", "f", "extra"], "extra"),
+            (vec!["--manage", "D", "--compact", "extra"], "extra"),
+            (vec!["--mount", "d.vhdx", "extra"], "extra"),
+        ] {
+            let e = parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap_err();
+            assert_eq!(
+                e.0,
+                format!("Invalid command line option: {bad}"),
+                "{args:?}"
+            );
+        }
+
+        // `--import` missing arguments stays a parse error (wsl.exe likewise
+        // reaches a Wsl/E_INVALIDARG failure rather than printing usage).
+        for args in [
+            vec!["--import"],
+            vec!["--import", "D"],
+            vec!["--import", "D", "L"],
+        ] {
+            assert!(parse(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).is_err());
+        }
+
+        // `--unmount` accepts arbitrary trailing tokens as part of the disk
+        // string, so `--help` is a disk name rather than a help request.
+        assert!(p(&["--unmount", "--help"]).unmount.is_some());
+        assert!(!p(&["--unmount", "--help"]).help);
     }
 
     #[test]
@@ -1230,6 +1332,25 @@ mod tests {
         );
         // Install/update options and positionals are consumed so the user sees
         // the friendly unsupported message instead of an invalid-option error.
+        for verb in [
+            "--install",
+            "--update",
+            "--uninstall",
+            "--web-download",
+            "--no-distribution",
+            "--no-launch",
+            "--enable-wsl1",
+            "--fixed-vhd",
+        ] {
+            let o = p(&[verb]);
+            assert_eq!(o.unsupported.as_deref(), Some(verb));
+            // Trailing arguments (including --help and other verbs) are owned
+            // by the unsupported verb and never trigger option/help handling.
+            let args = vec![verb, "--help", "extra", "--vhd"];
+            let o = p(&args);
+            assert_eq!(o.unsupported.as_deref(), Some(verb));
+            assert!(!o.help && o.command.is_empty());
+        }
         let o = p(&["--install", "Ubuntu", "--web-download", "--no-launch"]);
         assert_eq!(o.unsupported.as_deref(), Some("--install"));
         let o = p(&["--update", "--pre-release"]);
@@ -1375,7 +1496,11 @@ mod tests {
         assert_eq!(o.partition, 2);
         assert!(parse(&["--mount".into(), "d.vhd".into(), "-b".into()]).is_err());
 
-        assert!(parse(&["--mount".into()]).is_err());
+        // Missing disk prints top-level usage; excess positionals are invalid.
+        assert!(p(&["--mount"]).help);
+        assert!(p(&["--mount", "--vhd"]).help);
+        let e = parse(&["--mount".into(), "d.vhd".into(), "extra".into()]).unwrap_err();
+        assert_eq!(e.0, "Invalid command line option: extra");
         assert!(parse(&[
             "--mount".into(),
             "d.vhd".into(),
@@ -1383,7 +1508,6 @@ mod tests {
             "x".into()
         ])
         .is_err());
-        assert!(parse(&["--mount".into(), "d.vhd".into(), "extra".into()]).is_err());
         assert!(parse(&["--mount".into(), "d.vhd".into(), "--bogus".into()]).is_err());
     }
 
@@ -1461,7 +1585,19 @@ mod tests {
             "tar.gz".into()
         ])
         .is_err());
-        assert!(parse(&["--export".into(), "Ubuntu".into()]).is_err());
+        // A single positional (or only options) prints top-level usage in
+        // wsl.exe, while an excess positional is an invalid option.
+        assert!(p(&["--export"]).help);
+        assert!(p(&["--export", "Ubuntu"]).help);
+        assert!(p(&["--export", "--format", "tar"]).help);
+        let e = parse(&[
+            "--export".into(),
+            "Ubuntu".into(),
+            "u.tar".into(),
+            "extra".into(),
+        ])
+        .unwrap_err();
+        assert_eq!(e.0, "Invalid command line option: extra");
         assert!(parse(&[
             "--export".into(),
             "Ubuntu".into(),

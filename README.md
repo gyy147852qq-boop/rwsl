@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.17.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.18.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -402,6 +402,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.16.0 的列表/状态组合在同一环境对照 `wsl.exe` 3.0.1.0 实测：`wsl --status --help` / `--status --version` 输出状态并退出 0，`wsl --version --help` / `-v --help` / `--version --status` 输出版本并退出 0；`wsl -l --running -v` 与 `-l -v --running` 输出含 Stopped 发行版的完整详细表；`wsl -l -q -v` / `-l -qv` / `-l -vq` / `-l --running -qv` 打印帮助并退出 -1；`rwsl` 0.16.0 debug 二进制逐项对齐（状态/版本立即生效、`-l --running -v` 显示全部详细表格、`-l --running -q` 仅运行中名称、quiet+verbose 帮助 + -1），`cargo test --workspace` 96 个测试通过、clippy 无警告。
 
 - 0.17.0 的 `rwslpath` / `--cd` 边界在同一环境对照 `wsl.exe` 3.0.1.0 与 `wslpath` 实测：空输入各模式输出 `.`、`-a -u ""` 按 cwd 解析；`\Windows`、`/mnt/c/Users/`、`\\?\UNC\...` 均与 `wslpath` 同样报错；`-w` 的 `a\b` → `a\uf05cb`、`a//b` → `a\b`、`./x` → `x`、`a/../b` → `b`、`a/b/../` → `a\`、`a/b//` → `a\b\`；在匹配 cwd（`E:\rwsltmp` ↔ `/mnt/e/rwsltmp`）下 `.`、`./`、`a/../../b`、`../x`、`-a -u ""`、`-a -w ""` 输出逐字一致；`--cd \\wsl$\kali-linux\tmp` / `--cd \\?\UNC\...` 均打印翻译失败并进入 `/home/ubuntu`（`-u root` 为 `/root`）退出 0；符号链接差异确认为独立 `rwslpath` 的既有已知限制。`cargo test --workspace --locked` 96 个测试通过、clippy 无警告。
+
+- 0.18.0 的 CLI 动词帮助 / 缺参 / 尾随参数 / 未实现提示审计在同一环境对照 `wsl.exe` 3.0.1.0 实测：`--export` 缺位置参数（0 或 1 个，含只带 `--format`）、`--mount` 缺磁盘、`--import-in-place` 位置参数数量不为 0 或 2 时均打印顶层帮助并退出 -1；`--import-in-place` 的两个任意 token（含 `--vhd` 这类选项形态）原样交给服务层；`--export` / `--import` / `--manage` / `--mount` 多余位置参数报 `Invalid command line option: <多出的 token>`；`--export --help` / `--import --help` / `--mount --help` / `--manage --help` 仍在动词内报无效选项；`--unmount --help` 继续把整段余下参数当作磁盘路径；`--install` / `--update` / `--uninstall` / `--web-download` / `--no-distribution` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd` 全部消费尾随参数（包括 `--help`）并输出未实现提示，不会误触发帮助或选项解析。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。残余差异：解析错误仍是 stderr + 退出 1（`wsl.exe` 为本地化 stdout + -1）；`--import` 缺参在 `wsl.exe` 为服务层 `Wsl/E_INVALIDARG`，`--set-version` 仅 1 个参数时先按发行版名查询，`--manage` 缺 action 在 `wsl.exe` 先查发行版是否存在；这些前置校验顺序差异未逐字复制。
 
 ## 许可
 
