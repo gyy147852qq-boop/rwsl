@@ -290,10 +290,14 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 o.shell_type = Some(parse_shell_type(&value)?);
             }
             "-s" | "--set-default" | "--setdefault" => {
-                o.set_default = Some(take_final_value(args, &mut i, tok)?);
+                // Installed wsl.exe consumes the value and ignores any
+                // trailing tokens (ValidateNoMoreArguments is not enforced).
+                o.set_default = Some(take_value(args, &mut i, tok)?);
+                return Ok(o);
             }
             "-t" | "--terminate" => {
-                o.terminate = Some(take_final_value(args, &mut i, tok)?);
+                o.terminate = Some(take_value(args, &mut i, tok)?);
+                return Ok(o);
             }
             "--shutdown" => {
                 // `--shutdown` has its own sub-parser that accepts only
@@ -354,10 +358,12 @@ pub fn parse(args: &[String]) -> Result<Options, ParseError> {
                 o.parent_console = Some(pid);
             }
             "--set-default-version" => {
-                o.set_default_version = Some(take_final_value(args, &mut i, tok)?);
+                o.set_default_version = Some(take_value(args, &mut i, tok)?);
+                return Ok(o);
             }
             "--unregister" => {
-                o.unregister = Some(take_final_value(args, &mut i, tok)?);
+                o.unregister = Some(take_value(args, &mut i, tok)?);
+                return Ok(o);
             }
             "--export" => {
                 o.export = Some(parse_export(&args[i + 1..])?);
@@ -441,32 +447,21 @@ fn take_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, Pars
     Ok(value)
 }
 
-/// Like [`take_value`], but also rejects any trailing arguments: used for
-/// verbs that `wsl.exe` validates with `ValidateNoMoreArguments`
-/// (`--set-default`, `--terminate`, `--unregister`, `--set-default-version`).
-fn take_final_value(args: &[String], i: &mut usize, flag: &str) -> Result<String, ParseError> {
-    let value = take_value(args, i, flag)?;
-    if *i < args.len() {
-        return Err(ParseError(format!(
-            "Invalid command line option: {}",
-            args[*i]
-        )));
-    }
-    Ok(value)
-}
-
 /// True for anything that looks like an option rather than a positional
 /// argument (`-` alone is a positional: stdin/stdout).
 fn is_option(tok: &str) -> bool {
     tok.starts_with('-') && tok != "-"
 }
 
-fn parse_wsl_version(value: &str) -> Result<u32, ParseError> {
-    match value {
-        "1" => Ok(1),
-        "2" => Ok(2),
-        other => Err(ParseError(format!(
-            "Invalid WSL version '{other}' (expected 1 or 2)"
+/// Matches `wsl.exe`'s version parser: a leading decimal integer prefix is
+/// accepted (`02` and `2x` both mean 2), then only 1 or 2 is valid.
+pub(crate) fn parse_wsl_version(value: &str) -> Result<u32, ParseError> {
+    let digits: String = value.chars().take_while(|c| c.is_ascii_digit()).collect();
+    match digits.parse::<u32>() {
+        Ok(1) => Ok(1),
+        Ok(2) => Ok(2),
+        _ => Err(ParseError(format!(
+            "Invalid WSL version '{value}' (expected 1 or 2)"
         ))),
     }
 }
@@ -486,7 +481,8 @@ fn parse_export_format(
     flags: &mut u32,
     tar_format_set: &mut bool,
 ) -> Result<(), ParseError> {
-    match value.to_ascii_lowercase().as_str() {
+    // wsl.exe compares --format values case-sensitively (`TAR` is rejected).
+    match value {
         "tar" => *tar_format_set = true,
         "tar.gz" => *flags |= EXPORT_FLAG_GZIP,
         "tar.xz" => *flags |= EXPORT_FLAG_XZIP,
@@ -595,9 +591,10 @@ fn parse_import_in_place(args: &[String]) -> Result<ImportInPlaceOptions, ParseE
     })
 }
 
-/// `--set-version <Distro> <Version>`
+/// `--set-version <Distro> <Version>` (extra trailing tokens are ignored by
+/// wsl.exe).
 fn parse_set_version(args: &[String]) -> Result<SetVersionOptions, ParseError> {
-    if args.len() != 2 || is_option(&args[0]) || is_option(&args[1]) {
+    if args.len() < 2 || args[0].is_empty() || args[1].is_empty() {
         return Err(ParseError(
             "--set-version expects <DistributionName> <1|2>".into(),
         ));
@@ -754,18 +751,15 @@ fn parse_mount(args: &[String]) -> Result<MountOptions, ParseError> {
     })
 }
 
-/// `--unmount [<Disk>]`
+/// `--unmount [<Disk>]` — `wsl.exe` hands the whole remaining command line to
+/// `DetachDisk`, so multiple tokens are joined with spaces as one path and
+/// extra tokens are not rejected.
 fn parse_unmount(args: &[String]) -> Result<UnmountOptions, ParseError> {
-    let mut disk: Option<String> = None;
-    for tok in args {
-        if is_option(tok) {
-            return Err(ParseError(format!("Invalid command line option: {tok}")));
-        }
-        if disk.is_some() {
-            return Err(ParseError("--unmount expects at most one <Disk>".into()));
-        }
-        disk = Some(tok.clone());
-    }
+    let disk = if args.is_empty() {
+        None
+    } else {
+        Some(args.join(" "))
+    };
     Ok(UnmountOptions { disk })
 }
 
@@ -995,8 +989,9 @@ mod tests {
     }
 
     #[test]
-    fn final_value_verbs_reject_trailing_arguments() {
-        // wsl.exe validates these verbs with ValidateNoMoreArguments.
+    fn final_value_verbs_ignore_trailing_arguments() {
+        // Installed wsl.exe 3.0.1.0 takes the first value and ignores any
+        // trailing tokens for these verbs (verified on the real binary).
         let o = p(&["-s", "Ubuntu"]);
         assert_eq!(o.set_default.as_deref(), Some("Ubuntu"));
         let o = p(&["--setdefault", "Ubuntu"]);
@@ -1017,22 +1012,52 @@ mod tests {
             Some("2")
         );
 
-        for args in [
-            vec!["-s", "Ubuntu", "extra"],
-            vec!["--setdefault", "Ubuntu", "extra"],
-            vec!["--set-default", "Ubuntu", "extra"],
-            vec!["-t", "Ubuntu", "extra"],
-            vec!["--terminate", "Ubuntu", "extra"],
-            vec!["--unregister", "Ubuntu", "extra"],
-            vec!["--set-default-version", "2", "extra"],
-            vec!["--set-default-version", "2", "--force"],
+        for (args, _label) in [
+            (vec!["-s", "Ubuntu", "extra"], "set_default"),
+            (vec!["--setdefault", "Ubuntu", "extra"], "set_default"),
+            (vec!["--set-default", "Ubuntu", "extra"], "set_default"),
+            (vec!["-t", "Ubuntu", "extra"], "terminate"),
+            (vec!["--terminate", "Ubuntu", "extra"], "terminate"),
+            (vec!["--unregister", "Ubuntu", "extra"], "unregister"),
+            (
+                vec!["--set-default-version", "2", "extra"],
+                "set_default_version",
+            ),
+            (
+                vec!["--set-default-version", "2", "--force"],
+                "set_default_version",
+            ),
         ] {
-            let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-            assert!(
-                parse(&owned).is_err(),
-                "trailing arg should be rejected: {args:?}"
+            let o = p(&args);
+            let got = match args[0] {
+                "-s" | "--setdefault" | "--set-default" => o.set_default.as_deref(),
+                "-t" | "--terminate" => o.terminate.as_deref(),
+                "--unregister" => o.unregister.as_deref(),
+                _ => o.set_default_version.as_deref(),
+            };
+            assert_eq!(
+                got,
+                Some(args[1]),
+                "trailing args should be ignored: {args:?}"
             );
         }
+    }
+
+    #[test]
+    fn version_parser_accepts_leading_decimal_prefix() {
+        assert_eq!(parse_wsl_version("1").unwrap(), 1);
+        assert_eq!(parse_wsl_version("2").unwrap(), 2);
+        assert_eq!(parse_wsl_version("02").unwrap(), 2);
+        assert_eq!(parse_wsl_version("2x").unwrap(), 2);
+        for bad in ["", "0", "3", "0x2", "abc", "12x"] {
+            assert!(parse_wsl_version(bad).is_err(), "expected {bad:?} to fail");
+        }
+        let o = p(&["--import", "D", "L", "f.tar", "--version", "02"]);
+        assert_eq!(o.import.unwrap().version, 2);
+        let o = p(&["--set-version", "D", "2x", "extra"]);
+        let sv = o.set_version.unwrap();
+        assert_eq!(sv.distro, "D");
+        assert_eq!(sv.version, 2);
     }
 
     #[test]
@@ -1347,8 +1372,11 @@ mod tests {
         assert_eq!(o.disk, None);
         let o = p(&["--unmount", "D:\\disk.vhdx"]).unmount.unwrap();
         assert_eq!(o.disk.as_deref(), Some("D:\\disk.vhdx"));
-        assert!(parse(&["--unmount".into(), "a".into(), "b".into()]).is_err());
-        assert!(parse(&["--unmount".into(), "--vhd".into()]).is_err());
+        // wsl.exe passes the whole remainder as the disk string.
+        let o = p(&["--unmount", "a", "b"]).unmount.unwrap();
+        assert_eq!(o.disk.as_deref(), Some("a b"));
+        let o = p(&["--unmount", "--vhd"]).unmount.unwrap();
+        assert_eq!(o.disk.as_deref(), Some("--vhd"));
     }
 
     #[test]
@@ -1385,6 +1413,20 @@ mod tests {
                 .flags,
             0
         );
+        // Format names are case-sensitive in wsl.exe (`--format TAR` fails).
+        for bad in ["TAR", "Tar.gz", "VHD"] {
+            assert!(
+                parse(&[
+                    "--export".into(),
+                    "Ubuntu".into(),
+                    "u.tar".into(),
+                    "--format".into(),
+                    bad.into()
+                ])
+                .is_err(),
+                "expected --format {bad} to be rejected"
+            );
+        }
     }
 
     #[test]

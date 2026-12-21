@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.12.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.13.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -183,6 +183,16 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **`-e` / `--exec` 边界**：`-e` / `--exec` 后面没有任何 token 时在解析阶段报错（对应 `wsl.exe` 的 `Wsl/E_INVALIDARG`）；`-e ""` 与 `wsl.exe` 一样无输出并退出 0；`-e "" x` 这种空命令名带参数的形式被拒绝（`Wsl/Service/E_INVALIDARG`）。
 - **`--shell-type` 严格校验**：只接受精确小写 `none` / `standard` / `login`，`noprofile` 与任意大小写变体（`STANDARD`、`Login` 等）在解析阶段拒绝；`--shell-type none` 不带命令在连接服务前被拒绝；`--shell-type=…` 等号写法按无效选项拒绝（与 `wsl.exe` 实测一致）。
 
+### 单值动词尾随参数与版本号解析修正（0.13 新增）
+
+0.11 曾按 `microsoft/WSL` `master` 源码给 `--set-default` / `--terminate` / `--unregister` / `--set-default-version` 加上尾随参数拒绝；但**本机实际安装的 `wsl.exe` 3.0.1.0 并不拒绝，而是读取第一个值后静默忽略后续所有参数**。0.13 按实测行为修正：
+
+- **单值动词忽略尾随参数**：`--set-default` / `-s` / `--setdefault`、`--terminate` / `-t`、`--unregister`、`--set-default-version` 都只消费第一个值，后面的 token（包括选项）全部忽略。验证：`wsl.exe --set-default Ubuntu-24.04 extra`、`--terminate Ubuntu-24.04 extra`、`--set-default-version 2 extra` 都退出 0 并执行动作。**注意**：因此 `--unregister <发行版> extra` 会真的注销 `<发行版>` 并忽略 `extra`，使用时不要多写参数。
+- **`--set-version` 取前两个参数**：`--set-version <发行版> <版本> [多余参数…]` 的多余 token 被忽略（`wsl.exe --set-version Ubuntu-24.04 3 extra` 与不带 `extra` 一样在发行版查询后报告“无法解析版本号”）。
+- **版本号前缀解析**：`--set-default-version` / `--import --version` / `--set-version` 与 `wsl.exe` 一样接受十进制数字前缀：`02`、`2x` 都解析为 `2`；`0x2` / `abc` / `3` 无效。
+- **`--export --format` 区分大小写**：只接受小写 `tar` / `tar.gz` / `tar.xz` / `vhd`；`--format TAR` 等大写写法被拒绝（实测 `wsl.exe` 报“参数错误”）。
+- **`--unmount` 合并剩余参数**：与 `WslClient.cpp::Unmount` 直接把剩余命令行作为磁盘路径一致，`--unmount a b` 的磁盘路径按 `"a b"` 传递，不再报“参数过多”；`--unmount --vhd` 也会把 `--vhd` 当磁盘名传给服务层。
+
 ### 帮助、隐藏选项与边界补全（0.12 新增）
 
 对照本机 `wsl.exe`（3.0.1.0）实测与 `src/windows/common/WslClient.cpp`：
@@ -199,7 +209,7 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 
 - **拒绝所有 `--option=value` 等号写法**：WSL 的参数解析器只匹配独立的选项 token，值必须是下一个参数；`--distribution=…`、`--user=…`、`--cd=…`、`--shell-type=…`、`--format=…`、`--version=…`、`--set-sparse=…`、`--move=…`、`--set-default-user=…`、`--resize=…`、`--set-default=…`、`--terminate=…`、`--unregister=…`、`--set-default-version=…`、`--name=…`、`--type=…`、`--options=…`、`--partition=…`、`--shutdown=…` 以及 `--distribution-id=…`、`--debug-shell=…` 全部按无效选项拒绝。此前 `rwsl` 对其中一部分接受等号写法，与 `wsl.exe` 不一致。
 - **`--shutdown` 只接受 `--force`**：`--shutdown` 之后的 token 必须全部是 `--force`（可重复），任何位置参数或其他选项（如 `--shutdown --force x`、`--shutdown -d Ubuntu`、`--shutdown --help`）都被拒绝；`--force` 必须写在 `--shutdown` 之后，单独出现或写在前面（`--force --shutdown`）按无效顶层选项拒绝。
-- **带单个值的顶层动词禁止尾随参数**：`-s|--set-default`、`-t|--terminate`、`--unregister`、`--set-default-version` 在取值后再出现任何 token 都按无效选项拒绝（对应 `ValidateNoMoreArguments`）；同时补上 `--set-default` 的旧别名 `--setdefault`。
+- **带单个值的顶层动词**：`-s|--set-default`、`-t|--terminate`、`--unregister`、`--set-default-version` 补上取值解析，并新增 `--set-default` 的旧别名 `--setdefault`。（0.11 曾按 `master` 源码拒绝尾随参数；0.13 按本机 `wsl.exe` 3.0.1.0 实测改为忽略尾随参数，见 0.13 小节。）
 - **`--list` 组合短选项**：`-l -qv`、`--list -qvo` 这类由 `q` / `v` / `o` 组成的短选项簇按 `ArgumentParser` 的逐字符规则展开；`--list` 子解析器不再接受第二个 `-l` / `--list`（`-l -l` 被拒绝），`-qx` 等含未知字符的组合被拒绝。
 - **`--manage` 短别名**：补上 `wsl.h` 中定义的 `-m`（`--move`）与 `-r`（`--resize`），与已有的 `-s`（`--set-sparse`）一致；`--mount` 的 `-n` / `-t` / `-o` / `-p` 短别名继续保留（同出自 `wsl.h`，虽然 `wsl.exe --help` 未列出；0.12 起按实测移除 `-b`，只接受 `--bare`）。
 
@@ -311,7 +321,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 91 个单元测试（Linux 上跑 rwsl-cli 32 + rwsl-core 39 共 71 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 92 个单元测试（Linux 上跑 rwsl-cli 33 + rwsl-core 39 共 72 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -344,9 +354,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 - 0.10.0 新增的 `--debug-shell` 与 `-e` / `--shell-type` 解析边界在同一环境真机对照 `wsl.exe`（3.0.1.0，中文系统，普通权限）：`rwsl --debug-shell`、`--debug-shell x`、`--debug-shell --bad`、`--debug-shell -d Ubuntu-24.04`、`--debug-shell --help` 的 stdout 文本与退出码 1 均与 `wsl.exe` 一致（仅程序名按 `rwsl.exe` 提示），`--debug-shell=1` 被拒绝；`-e` / `--exec` 无后续参数、`-d Ubuntu-24.04 -e` 在解析阶段拒绝，`-e ""` / `--exec ""` 无输出退出 0，`-e "" x` / `--exec "" x` 被拒绝；`--shell-type bogus|noprofile|STANDARD|Login` 与 `--shell-type none`（不带命令、带 `-d` 或带空 `--`）全部被拒绝，`--shell-type none -- echo hi`、`standard echo hi`、`login echo hi` 正常执行，`--shell-type=…` 等号写法被拒绝。解析错误的提示文本与输出流（`rwsl` 为 stderr + 退出 1，`wsl.exe` 为本地化 stdout + -1）仍保持 rwsl 自己的风格，未逐字对齐；管理员连接调试管道的成功路径未在本机验证（见已知限制）。
 
-- 0.11.0 的命令行解析收紧与 `wsl.exe`（3.0.1.0）实机抽样 + `microsoft/WSL` 源码（`wsl.h` / `CommandLine.h`）对齐：实机确认 `wsl.exe` 拒绝 `--distribution=…` / `--user=…` / `--cd=…` / `--user=` / `--shell-type=…` / `--debug-shell=1` 等号写法，并拒绝 `--shutdown --force x`；其余边界（各子命令等号形式、`--shutdown` 只允许 `--force`、`--force` 不可前置、`--set-default` / `--terminate` / `--unregister` / `--set-default-version` 禁尾随参数、`--setdefault` 别名、`-l -qv` 组合短选项与 `-l -l` 拒绝、`--manage -m/-r`、`--mount -b/-n/-t/-o/-p`）按同一版本 WSL 源码实现并由 30 个 CLI 单元测试覆盖；0.11.0 发布前本地电脑处于离线状态，未在 0.11.0 二进制上重新逐条执行 `wsl.exe` 对照（Windows 构建与测试由 GitHub Actions 完成）。
+- 0.11.0 的命令行解析收紧与 `wsl.exe`（3.0.1.0）实机抽样 + `microsoft/WSL` 源码（`wsl.h` / `CommandLine.h`）对齐：实机确认 `wsl.exe` 拒绝 `--distribution=…` / `--user=…` / `--cd=…` / `--user=` / `--shell-type=…` / `--debug-shell=1` 等号写法，并拒绝 `--shutdown --force x`；其余边界（各子命令等号形式、`--shutdown` 只允许 `--force`、`--force` 不可前置、`--set-default` / `--terminate` / `--unregister` / `--set-default-version` 禁尾随参数、`--setdefault` 别名、`-l -qv` 组合短选项与 `-l -l` 拒绝、`--manage -m/-r`、`--mount -b/-n/-t/-o/-p`）按同一版本 WSL 源码实现并由 30 个 CLI 单元测试覆盖；0.11.0 发布前本地电脑处于离线状态，未在 0.11.0 二进制上重新逐条执行 `wsl.exe` 对照（Windows 构建与测试由 GitHub Actions 完成）。**后续更正（0.13.0）**：本机 3.0.1.0 实测 `--set-default` / `--terminate` / `--unregister` / `--set-default-version` 并不拒绝尾随参数而是忽略，0.11 该项对齐有误，已在 0.13 修正。
 
 - 0.12.0 的帮助 / 隐藏选项 / 终止符边界与 `wsl.exe`（3.0.1.0）实机对照：`wsl --help`、`--help x`、`--help --`、`--help --bad`、`--help -h` 均打印帮助并以 4294967295（-1）退出，`-h` / `-?` 报无效参数，`/?` 被当作 Linux 命令；`--parent-console` 缺参、`abc`、`1` 分别输出本地化错误并以 -1 退出；`wsl -l --` 退出 0，`wsl -l -- -q` 报无效 `-q`；`wsl --status --` / `--version --` 退出 0 且忽略尾随参数；`wsl --mount x -b` 报无效参数而 `-n/-t/-o/-p` 通过解析。Windows 本机构建的 0.12.0 debug 二进制实测：`rwsl --help` 与 `rwsl --help x` 均退出 -1，`rwsl -h` 退出 1，`rwsl --parent-console abc` 退出 1 报无效 PID，`rwsl --parent-console 1 --version` 退出 1 报 `AttachConsole(1) failed`（os error 87），`rwsl --mount none.vhd -b` 退出 1 报无效选项。`--parent-console` 的成功附加路径在本机自动测试环境中未验证：用 Python 辅助进程 `FreeConsole` + `AllocConsole` 后，系统 `wsl.exe` 与 `rwsl` 均得到 `AttachConsole` 句柄无效（os error 6）；失败路径与实现均按 `WslClient.cpp` 的 `FreeConsole` + `AttachConsole` 流程对齐。
+
+- 0.13.0 的单值动词尾随参数、版本号与 `--export --format` / `--unmount` 修正，在重新安装的 Ubuntu-24.04（Ubuntu 24.04.5 LTS，用户 `ubuntu`，VHDX 位于 `E:\WSL\Ubuntu-24.04`）上真机验证：`wsl.exe --set-default Ubuntu-24.04 extra`、`--terminate Ubuntu-24.04 extra`、`--set-default-version 2 extra` 均退出 0；`--set-default-version 02` / `2x` 均解析为 2，`0x2` / `abc` 报“无法解析版本号”；`--export NoSuch out.tar --format TAR` 报“参数错误”，`--format tar` 等小写通过解析；`--unmount NoSuchDiskXYZ extra more` 进入服务层报文件不存在；`--import --version 02` / `--set-version Ubuntu-24.04 02` / `2x` 均按 2 处理。`rwsl` 0.13.0 debug 二进制对照：`--terminate Ubuntu-24.04 extra`、`--set-default Ubuntu-24.04 extra`、`--set-default-version 02 extra` 退出 0；`-s NoSuchXYZ extra` 报 distribution not found（服务层）；`--unmount NoSuchDiskXYZ extra` 报 DetachDisk file not found（服务层）；`--export NoSuch out.tar --format TAR` 退出 1 报 Invalid --format value；`rwsl -l -v` 列出 Ubuntu-24.04 与 kali-linux，`rwsl -d Ubuntu-24.04 -- sh -c 'id -un; echo ok'` 输出 `ubuntu` / `ok` 并退出 0。
 
 ## 许可
 

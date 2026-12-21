@@ -333,15 +333,9 @@ fn cmd_set_default(name: &str) -> Result<i32, String> {
 }
 
 fn cmd_set_default_version(value: &str) -> Result<i32, String> {
-    let version: u32 = match value {
-        "1" => 1,
-        "2" => 2,
-        other => {
-            return Err(format!(
-                "--set-default-version: invalid version '{other}' (expected 1 or 2)"
-            ))
-        }
-    };
+    let version: u32 = cli::parse_wsl_version(value).map_err(|_| {
+        format!("--set-default-version: invalid version '{value}' (expected 1 or 2)")
+    })?;
     registry::write_default_version(version).map_err(|e| e.to_string())?;
     println!("{}", tr("Operation succeeded.", "操作成功完成。"));
     Ok(0)
