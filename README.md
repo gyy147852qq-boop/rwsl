@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.19.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.20.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -356,7 +356,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 96 个单元测试（Linux 上跑 rwsl-cli 37 + rwsl-core 39 共 76 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 97 个单元测试（Linux 上跑 rwsl-cli 38 + rwsl-core 39 共 77 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -370,7 +370,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - `--version`：WSL 3.0.1.0 上 7 行版本信息与 `wsl.exe --version` 完全对齐；其中内核 / WSLg / Direct3D / DXCore 依赖扫描 `libwsl.dll`（回退 `wsl.exe`）里编译期字面量块的固定相对顺序，若未来 WSL 更换编译器布局导致匹配失败，这四行会被省略（不猜测填充）；MSRDC 还会回退 `msrdc.exe` 文件版本。仅在 WSL 3.0.1.0（x64）上真机验证；
 - `rwslpath` 是独立的 Windows 可执行文件，不访问 guest 文件系统，因此只做文本路径翻译，不跟随 Linux 符号链接（真实 `wslpath -w` / `-m` 会调用 `realpath(3)`）；路径规范化、扩展前缀、distro 校验与 NTFS 转义按 `microsoft/WSL/test/linux/unit_tests/wslpath.c` 的用例对齐并由单元测试覆盖。
 - `--import-in-place` 的 COM 调用与错误路径已真机验证，但成功注册真实 ext4 VHDX 的端到端路径未在本机验证（本机现有发行版的 VHDX 为 39 GB / 61 GB，不适合复制做测试盘；未新建测试用 ext4 磁盘）；
-- `--system` 以命令模式真机验证；交互式 `--system`（无命令启动默认 shell）未单独在真实终端里验证；
+- `--system` 的命令模式与交互式默认 shell（默认用户 `wslg`、`-u root`、退出码透传与窗口尺寸）均已在 ConPTY 下真机验证；系统发行版内全屏 TUI 程序（如 `vim`）和中文输入法交互未做真机测试；
 - `--export --vhd` 与 `--import --vhd` 已在本机真机端到端验证：关闭发行版（必要时 `wsl --shutdown`）后用 `rwsl --export Ubuntu-24.04 out.vhdx --vhd` 导出 5,608,833,024 字节 VHDX（文件头 `vhdxfile`，与 `wsl.exe --export --vhd` 输出等长），再用 `rwsl --import <名称> <目录> out.vhdx --vhd` 导入隔离发行版、启动执行命令并注销成功；发行版运行中导出时服务端返回 `0x80070020`（`ERROR_SHARING_VIOLATION`，对应 `wsl.exe` 的 `Wsl/Service/ERROR_SHARING_VIOLATION`；`rwsl` 退出 1，`wsl.exe` 退出 -1），且失败时不会留下半成品文件；
 - `--list --online`：默认 HTTPS manifest 已真机验证；`DistributionListUrl` / `DistributionListUrlAppend` 的 `file://` 与去重逻辑由单元测试覆盖，但向 `HKLM\…\Lxss` 写入真实覆盖值的端到端路径未在本机验证（需要管理员权限，本机未改动机器级注册表）；manifest 按当前进程架构过滤（x64 真机验证，arm64 分支仅单测）；本机 `wsl.exe` 3.0.1.0 拒绝 `--list --online --all`，`rwsl` 的 CLI 按实测同样拒绝（解析/合并层保留了 all 参数）；在线列表需要网络连接；
 - Windows 互操作的 ConPTY 路径需要宿主进程能调用 `CreatePseudoConsole`：在本机用 agent 工具链启动的受限进程树里，该 API（含最小原生 C 程序和系统自带的 `wsl.exe`）一律返回 `HRESULT 0x80070006`（`ERROR_INVALID_HANDLE`），只有 `explorer.exe` 启动的普通桌面进程里才成功；`rwsl` 遇到失败会自动回退到管道中继并打印警告。ConPTY 以 `flags = 0` 创建（不带 `PSEUDOCONSOLE_INHERIT_CURSOR`，避免向无应答的 Linux tty 发光标位置查询）；全屏 TUI 程序（`vim` 等）和中文输入法交互未做真机测试；
@@ -406,6 +406,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.18.0 的 CLI 动词帮助 / 缺参 / 尾随参数 / 未实现提示审计在同一环境对照 `wsl.exe` 3.0.1.0 实测：`--export` 缺位置参数（0 或 1 个，含只带 `--format`）、`--mount` 缺磁盘、`--import-in-place` 位置参数数量不为 0 或 2 时均打印顶层帮助并退出 -1；`--import-in-place` 的两个任意 token（含 `--vhd` 这类选项形态）原样交给服务层；`--export` / `--import` / `--manage` / `--mount` 多余位置参数报 `Invalid command line option: <多出的 token>`；`--export --help` / `--import --help` / `--mount --help` / `--manage --help` 仍在动词内报无效选项；`--unmount --help` 继续把整段余下参数当作磁盘路径；`--install` / `--update` / `--uninstall` / `--web-download` / `--no-distribution` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd` 全部消费尾随参数（包括 `--help`）并输出未实现提示，不会误触发帮助或选项解析。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。残余差异：解析错误仍是 stderr + 退出 1（`wsl.exe` 为本地化 stdout + -1）；`--import` 缺参在 `wsl.exe` 为服务层 `Wsl/E_INVALIDARG`，`--set-version` 仅 1 个参数时先按发行版名查询，`--manage` 缺 action 在 `wsl.exe` 先查发行版是否存在；这些前置校验顺序差异未逐字复制。
 
 - 0.19.0 的 `--export --vhd` / `--import --vhd` 在同一环境（Windows 11 25H2 + WSL 3.0.1.0）真机端到端验证：`wsl --shutdown` 后 `wsl.exe --export Ubuntu-24.04 ubuntu-wsl.vhdx --vhd` 与 `rwsl --export Ubuntu-24.04 ubuntu-rwsl.vhdx --vhd` 均退出 0 并输出“操作成功完成。”，两份 VHDX 均为 5,608,833,024 字节、文件头 `vhdxfile`（先 `wsl --terminate` 仍报共享冲突，说明需 `wsl --shutdown` 释放文件句柄）；`rwsl --import rwsl-vhd-test-a <目录> ubuntu-rwsl.vhdx --vhd` 创建隔离发行版成功，`rwsl -d rwsl-vhd-test-a -- sh -c 'echo "U=$(id -un) H=$(hostname)"'` 输出 `U=ubuntu H=DESKTOP-9D23LEN`、退出 0，随后 `rwsl --terminate` / `rwsl --unregister` 清理成功；运行中导出时 `wsl.exe` 报 `Wsl/Service/ERROR_SHARING_VIOLATION`（退出 -1），`rwsl` 报 `ExportDistribution failed (0x80070020)`（退出 1）且不留下半成品文件。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。
+
+- 0.20.0 的 `--system` 交互式默认 shell 在同一环境（Windows 11 25H2 + WSL 3.0.1.0）用 Windows ConPTY（pywinpty 3.1.2，pty 窗口 24×100）真机对照 `rwsl.exe` 与 `wsl.exe`：无命令启动默认为 WSLg 系统发行版的登录 bash（提示符 `wslg [ /mnt/c/... ]$`，`U=wslg`、`HOME=/home/wslg`、`SHELL=/bin/bash`、`ARGV0=-bash`、`stty size` 为 `24 100`）；`--system -u root` 提示符为 `root@DESKTOP-9D23LEN [ ... ]#`（`U=root`、`HOME=/root`、`ARGV0=-bash`、尺寸 `24 100`）；向 pty 输入 `echo __READY__`、用户/环境查询与 `exit 17` / `exit 23` 后，两端都输出 `logout` 并以对应退出码退出（0x11 / 0x17），启动时的 `wsl: Failed to mount Y:\, see dmesg for more details.` 无害警告也一致。交互式路径未发现需要修改 `rwsl` 的偏差。`cargo test --workspace --locked` 97 个测试通过、clippy 无警告。
 
 ## 许可
 
