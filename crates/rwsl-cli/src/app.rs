@@ -40,9 +40,23 @@ pub fn run(args: &[String]) -> i32 {
 }
 
 fn dispatch(o: &cli::Options) -> Result<i32, String> {
+    if let Some(pid) = o.parent_console {
+        // Hidden wsl.exe option: detach from our current console and attach
+        // to the specified parent process's console before doing any work.
+        unsafe {
+            rwsl_service::win32::FreeConsole();
+            if rwsl_service::win32::AttachConsole(pid) == 0 {
+                return Err(format!(
+                    "AttachConsole({pid}) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
+    }
     if o.help {
         print_help();
-        return Ok(0);
+        // Installed wsl.exe exits with -1 after printing usage.
+        return Ok(-1);
     }
     if let Some(verb) = &o.unsupported {
         return Err(format!(
@@ -131,7 +145,12 @@ fn cmd_list(o: &cli::Options) -> Result<i32, String> {
             )
         );
         // Column layout mirrors wsl.exe: NAME padded to max(len(name), 4) + 4.
-        let max_name = entries.iter().map(|e| e.name.chars().count()).max().unwrap_or(0).max("NAME".len());
+        let max_name = entries
+            .iter()
+            .map(|e| e.name.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max("NAME".len());
         let width = max_name + 4;
         println!();
         println!("{:<width$}FRIENDLY NAME", "NAME");
@@ -145,7 +164,9 @@ fn cmd_list(o: &cli::Options) -> Result<i32, String> {
     }
 
     let session = connect()?;
-    let mut distros = session.enumerate_distributions().map_err(|e| e.to_string())?;
+    let mut distros = session
+        .enumerate_distributions()
+        .map_err(|e| e.to_string())?;
     // The default distribution is listed first, like wsl.exe does.
     distros.sort_by_key(|d| if d.is_default() { 0 } else { 1 });
 
@@ -155,7 +176,13 @@ fn cmd_list(o: &cli::Options) -> Result<i32, String> {
             if o.list_quiet {
                 return Ok(0);
             }
-            println!("{}", tr("There are no running distributions.", "没有正在运行的发行版。"));
+            println!(
+                "{}",
+                tr(
+                    "There are no running distributions.",
+                    "没有正在运行的发行版。"
+                )
+            );
             return Ok(0);
         }
     }
@@ -168,19 +195,34 @@ fn cmd_list(o: &cli::Options) -> Result<i32, String> {
     }
 
     if o.list_verbose && distros.is_empty() {
-        return Err(tr("There are no installed distributions.", "没有已安装的发行版。").to_string());
+        return Err(tr(
+            "There are no installed distributions.",
+            "没有已安装的发行版。",
+        )
+        .to_string());
     }
 
     if o.list_verbose {
         // Column layout mirrors wsl.exe: marker + space + name padded to
         // max(name length, 4) + 4, then state padded to 16, then version.
         // State labels are always English, even on Chinese systems.
-        let max_name = distros.iter().map(|d| d.name.chars().count()).max().unwrap_or(0).max("NAME".len());
+        let max_name = distros
+            .iter()
+            .map(|d| d.name.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max("NAME".len());
         let width = max_name + 4;
         println!("  {:<width$}{:<16}VERSION", "NAME", "STATE");
         for d in &distros {
             let marker = if d.is_default() { "*" } else { " " };
-            println!("{} {:<width$}{:<16}{}", marker, d.name, d.state.label(), d.version);
+            println!(
+                "{} {:<width$}{:<16}{}",
+                marker,
+                d.name,
+                d.state.label(),
+                d.version
+            );
         }
         return Ok(0);
     }
@@ -188,11 +230,18 @@ fn cmd_list(o: &cli::Options) -> Result<i32, String> {
     // Default list (`-l`, `-l --all`, `-l --running`): a title line followed
     // by one name per line; the default distribution gets a suffix.
     if distros.is_empty() {
-        return Err(tr("There are no installed distributions.", "没有已安装的发行版。").to_string());
+        return Err(tr(
+            "There are no installed distributions.",
+            "没有已安装的发行版。",
+        )
+        .to_string());
     }
     println!(
         "{}",
-        tr("Windows Subsystem for Linux Distributions:", "适用于 Linux 的 Windows 子系统分发:")
+        tr(
+            "Windows Subsystem for Linux Distributions:",
+            "适用于 Linux 的 Windows 子系统分发:"
+        )
     );
     for d in &distros {
         if d.is_default() {
@@ -256,7 +305,12 @@ fn cmd_version() -> Result<i32, String> {
     }
     if let Some(v) = registry::windows_version() {
         if let Some(build) = v.build {
-            println!("{}: 10.0.{}.{}", tr("Windows version", "Windows 版本"), build, v.ubr.unwrap_or(0));
+            println!(
+                "{}: 10.0.{}.{}",
+                tr("Windows version", "Windows 版本"),
+                build,
+                v.ubr.unwrap_or(0)
+            );
         }
     }
     Ok(0)
@@ -268,8 +322,12 @@ fn cmd_version() -> Result<i32, String> {
 
 fn cmd_set_default(name: &str) -> Result<i32, String> {
     let session = connect()?;
-    let guid = session.get_distribution_id(name).map_err(|e| e.to_string())?;
-    session.set_default_distribution(&guid).map_err(|e| e.to_string())?;
+    let guid = session
+        .get_distribution_id(name)
+        .map_err(|e| e.to_string())?;
+    session
+        .set_default_distribution(&guid)
+        .map_err(|e| e.to_string())?;
     println!("{}", tr("Operation succeeded.", "操作成功完成。"));
     Ok(0)
 }
@@ -278,7 +336,11 @@ fn cmd_set_default_version(value: &str) -> Result<i32, String> {
     let version: u32 = match value {
         "1" => 1,
         "2" => 2,
-        other => return Err(format!("--set-default-version: invalid version '{other}' (expected 1 or 2)")),
+        other => {
+            return Err(format!(
+                "--set-default-version: invalid version '{other}' (expected 1 or 2)"
+            ))
+        }
     };
     registry::write_default_version(version).map_err(|e| e.to_string())?;
     println!("{}", tr("Operation succeeded.", "操作成功完成。"));
@@ -287,8 +349,12 @@ fn cmd_set_default_version(value: &str) -> Result<i32, String> {
 
 fn cmd_terminate(name: &str) -> Result<i32, String> {
     let session = connect()?;
-    let guid = session.get_distribution_id(name).map_err(|e| e.to_string())?;
-    session.terminate_distribution(&guid).map_err(|e| e.to_string())?;
+    let guid = session
+        .get_distribution_id(name)
+        .map_err(|e| e.to_string())?;
+    session
+        .terminate_distribution(&guid)
+        .map_err(|e| e.to_string())?;
     println!("{}", tr("Operation succeeded.", "操作成功完成。"));
     Ok(0)
 }
@@ -301,8 +367,12 @@ fn cmd_shutdown(force: bool) -> Result<i32, String> {
 
 fn cmd_unregister(name: &str) -> Result<i32, String> {
     let session = connect()?;
-    let guid = session.get_distribution_id(name).map_err(|e| e.to_string())?;
-    session.unregister_distribution(&guid).map_err(|e| e.to_string())?;
+    let guid = session
+        .get_distribution_id(name)
+        .map_err(|e| e.to_string())?;
+    session
+        .unregister_distribution(&guid)
+        .map_err(|e| e.to_string())?;
     println!("{}", tr("Operation succeeded.", "操作成功完成。"));
     Ok(0)
 }
@@ -322,8 +392,15 @@ fn cmd_export(o: &cli::ExportOptions) -> Result<i32, String> {
 
 fn cmd_import(o: &cli::ImportOptions) -> Result<i32, String> {
     let session = connect()?;
-    transfer::import(&session, &o.distro, &o.location, &o.file, o.version, o.flags)
-        .map_err(|e| e.to_string())?;
+    transfer::import(
+        &session,
+        &o.distro,
+        &o.location,
+        &o.file,
+        o.version,
+        o.flags,
+    )
+    .map_err(|e| e.to_string())?;
     println!("{}", tr("Operation succeeded.", "操作成功完成。"));
     Ok(0)
 }
@@ -358,8 +435,12 @@ fn cmd_set_version(o: &cli::SetVersionOptions) -> Result<i32, String> {
 fn cmd_manage(o: &cli::ManageOptions) -> Result<i32, String> {
     let session = connect()?;
     match &o.action {
-        cli::ManageAction::SetSparse { sparse, allow_unsafe } => {
-            transfer::set_sparse(&session, &o.distro, *sparse, *allow_unsafe).map_err(|e| e.to_string())?;
+        cli::ManageAction::SetSparse {
+            sparse,
+            allow_unsafe,
+        } => {
+            transfer::set_sparse(&session, &o.distro, *sparse, *allow_unsafe)
+                .map_err(|e| e.to_string())?;
         }
         cli::ManageAction::Move(path) => {
             transfer::move_distro(&session, &o.distro, path).map_err(|e| e.to_string())?;
@@ -384,14 +465,27 @@ fn cmd_manage(o: &cli::ManageOptions) -> Result<i32, String> {
 fn set_default_user(session: &UserSession, distro: &str, user: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("cannot locate rwsl.exe: {e}"))?;
     let output = Command::new(exe)
-        .args(["-d", distro, "-u", "root", "-e", "/usr/bin/id", "-u", "--", user])
+        .args([
+            "-d",
+            distro,
+            "-u",
+            "root",
+            "-e",
+            "/usr/bin/id",
+            "-u",
+            "--",
+            user,
+        ])
         .output()
         .map_err(|e| format!("failed to run id inside '{distro}': {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let detail = stderr.trim();
         return Err(if detail.is_empty() {
-            format!("failed to resolve user '{user}' inside '{distro}' (exit status {})", output.status)
+            format!(
+                "failed to resolve user '{user}' inside '{distro}' (exit status {})",
+                output.status
+            )
         } else {
             detail.to_string()
         });
@@ -401,7 +495,9 @@ fn set_default_user(session: &UserSession, distro: &str, user: &str) -> Result<(
         .trim()
         .parse()
         .map_err(|_| format!("unexpected output from id: '{}'", stdout.trim()))?;
-    let guid = session.get_distribution_id(distro).map_err(|e| e.to_string())?;
+    let guid = session
+        .get_distribution_id(distro)
+        .map_err(|e| e.to_string())?;
     // `LXSS_DISTRO_FLAGS_UNCHANGED`: keep the distribution's other flags.
     session
         .configure_distribution(Some(&guid), uid, 0xFFFF_FFFE)
@@ -431,7 +527,9 @@ fn cmd_mount(o: &cli::MountOptions) -> Result<i32, String> {
         transfer::MountOutcome::Mounted { mount_name, disk } => {
             if ui_language_is_chinese() {
                 println!("已成功将磁盘装载为“/mnt/wsl/{mount_name}”。");
-                println!("注意: 如果修改了 /etc/wsl.conf 中的 automount.root 设置，则位置会有所不同。");
+                println!(
+                    "注意: 如果修改了 /etc/wsl.conf 中的 automount.root 设置，则位置会有所不同。"
+                );
                 println!("若要卸载和分离磁盘，请运行“rwsl --unmount {disk}”。");
             } else {
                 println!("The disk was successfully mounted as '/mnt/wsl/{mount_name}'.");
@@ -487,10 +585,17 @@ fn cmd_run(o: &cli::Options) -> Result<i32, String> {
     let session = connect()?;
     let distro = if let Some(id) = &o.distro_id {
         // Validated by the parser; parse again to get the in-memory layout.
-        Some(id.parse::<Guid>().map_err(|_| format!("Invalid distribution ID '{id}'"))?)
+        Some(
+            id.parse::<Guid>()
+                .map_err(|_| format!("Invalid distribution ID '{id}'"))?,
+        )
     } else {
         match &o.distro {
-            Some(name) => Some(session.get_distribution_id(name).map_err(|e| e.to_string())?),
+            Some(name) => Some(
+                session
+                    .get_distribution_id(name)
+                    .map_err(|e| e.to_string())?,
+            ),
             None => None,
         }
     };
@@ -506,7 +611,10 @@ fn cmd_run(o: &cli::Options) -> Result<i32, String> {
         // starting a process (CreateLxProcess rejects an empty filename).
         // An empty command *with* arguments is Wsl/Service/E_INVALIDARG.
         if args.len() > 1 {
-            return Err("empty command name cannot be combined with arguments (Wsl/Service/E_INVALIDARG)".into());
+            return Err(
+                "empty command name cannot be combined with arguments (Wsl/Service/E_INVALIDARG)"
+                    .into(),
+            );
         }
         return Ok(0);
     }
@@ -541,7 +649,9 @@ fn resolve_cd(cd: &str, session: &UserSession) -> Result<String, String> {
         // resolved against the Windows current directory.
         return translate(cd, PathMode::ToUnix, true, &ctx).map_err(|e| e.to_string());
     }
-    Err(format!("--cd: '{cd}' is neither a Linux path (starting with '/' or '~') nor a Windows path"))
+    Err(format!(
+        "--cd: '{cd}' is neither a Linux path (starting with '/' or '~') nor a Windows path"
+    ))
 }
 
 /// Decides what to send: the user's default shell (`None`), the command run
@@ -619,14 +729,14 @@ fn print_help() {
           --compact               压缩虚拟磁盘
       --mount <磁盘> [选项]       将物理磁盘或 VHD 挂载到 WSL 2:
           --vhd                   磁盘是 VHD/VHDX 文件
-          --bare, -b              只附加磁盘，不挂载文件系统
+          --bare                  只附加磁盘，不挂载文件系统
           --name <名称>, -n       自定义挂载点名称
           --type <类型>, -t       文件系统类型（默认 ext4）
           --options <选项>, -o    额外的挂载选项
           --partition <序号>, -p  要挂载的分区序号
       --unmount [磁盘]            卸载并分离已挂载的磁盘（省略磁盘 = 全部）
       --debug-shell           连接到 WSL 2 调试 shell（需要管理员权限）
-  -h, --help                  显示此帮助
+  --help                     显示此帮助
 
 示例:
   rwsl -d Ubuntu-24.04 -- uname -a
@@ -677,14 +787,14 @@ Options:
           --compact               compact the virtual disk
       --mount <disk> [options]    attach a disk or VHD to WSL 2 (and mount it):
           --vhd                   <disk> is a VHD/VHDX file
-          --bare, -b              attach the disk without mounting a filesystem
+          --bare                  attach the disk without mounting a filesystem
           --name <name>, -n       custom mount point name
           --type <type>, -t       filesystem type (default ext4)
           --options <opts>, -o    extra mount options
           --partition <index>, -p partition index to mount
       --unmount [disk]            unmount and detach a disk (omit disk = all)
       --debug-shell           attach to the WSL 2 debug shell (requires administrator)
-  -h, --help                  show this help
+  --help                     show this help
 
 Examples:
   rwsl -d Ubuntu-24.04 -- uname -a

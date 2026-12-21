@@ -89,6 +89,7 @@ jobs:
             - `rwslpath -w /home`：Windows ↔ WSL 路径转换（`wslpath` 重实现；0.9.0 对齐 WSL 测试集：扩展路径前缀 `\\?\C:\…` / `\\?\UNC\…`、`.`/`..` 规范化、保留尾部分隔符、`\\wsl.localhost\<distro>` 严格校验、NTFS 非法字符 `U+F000+byte` 转义）
             - `rwsl --debug-shell`：连接 WSL 2 调试 shell 管道（`Lxss\DebugShell\<SID>` 命名管道、管理员提示与 `AllowDebugShell` 策略）；0.10.0 对齐 `-e/--exec` 无命令与 `-e ""`、`--shell-type none|standard|login` 严格取值与 `none` 必须有命令的解析边界
             - 0.11.0：CLI 解析严格对齐 `wsl.exe` —— 拒绝所有 `--option=value` 等号写法；`--shutdown` 只接受 `--force` 且 `--force` 不可前置或单独使用；`--set-default` / `--terminate` / `--unregister` / `--set-default-version` 禁止尾随参数并补齐 `--setdefault` 别名；`--list` 支持 `-qv` / `-qvo` 组合短选项并拒绝 `-l -l`；`--manage` 补齐 `-m` / `-r` 短别名
+            - 0.12.0：`--help` 只接受长选项、忽略尾随参数并以 -1 退出（移除 `-h`/`-?` 别名，`/?` 按命令处理）；新增隐藏选项 `--parent-console <pid>`（`FreeConsole` + `AttachConsole`）；`--list` / `--shutdown` 支持 `--` 终止符并拒绝终止符后的参数；`--mount` 移除实测无效的 `-b`（只接受 `--bare`）；`--uninstall` 归入未实现动词并吞掉后续参数
             - 零第三方 crate 依赖，MIT 许可
 
             详见 [README](https://github.com/gyy147852qq-boop/rwsl#readme)。

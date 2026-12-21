@@ -42,7 +42,7 @@ cargo build --release
 # 产物：target\release\rwsl.exe 与 target\release\rwslpath.exe
 ```
 
-或者直接下载 Releases 里的 `rwsl-v0.11.0-windows-x64.zip`，解压后把目录加入 `PATH`。
+或者直接下载 Releases 里的 `rwsl-v0.12.0-windows-x64.zip`，解压后把目录加入 `PATH`。
 
 ## 用法
 
@@ -183,6 +183,16 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **`-e` / `--exec` 边界**：`-e` / `--exec` 后面没有任何 token 时在解析阶段报错（对应 `wsl.exe` 的 `Wsl/E_INVALIDARG`）；`-e ""` 与 `wsl.exe` 一样无输出并退出 0；`-e "" x` 这种空命令名带参数的形式被拒绝（`Wsl/Service/E_INVALIDARG`）。
 - **`--shell-type` 严格校验**：只接受精确小写 `none` / `standard` / `login`，`noprofile` 与任意大小写变体（`STANDARD`、`Login` 等）在解析阶段拒绝；`--shell-type none` 不带命令在连接服务前被拒绝；`--shell-type=…` 等号写法按无效选项拒绝（与 `wsl.exe` 实测一致）。
 
+### 帮助、隐藏选项与边界补全（0.12 新增）
+
+对照本机 `wsl.exe`（3.0.1.0）实测与 `src/windows/common/WslClient.cpp`：
+
+- **`--help` 只接受长选项并忽略尾随参数**：`rwsl --help` 打印帮助后以 `-1` 退出（与 `wsl.exe` 的 4294967295 / -1 一致）；`--help x`、`--help --bad` 等尾随内容全部忽略。`-h` / `-?` 不再作为帮助别名，按无效选项拒绝；`/?` 不是选项，按 Linux 命令原样传给发行版（与 `wsl.exe` 一致）。
+- **隐藏选项 `--parent-console <pid>`**：解析正整数进程 ID，在执行任何动作前调用 `FreeConsole()` + `AttachConsole(pid)` 附加到指定父进程的控制台（与 `WslClient.cpp` 相同）；缺少参数、非数字参数或 `--parent-console=…` 在解析阶段拒绝，附加失败返回可读 Win32 错误并以 1 退出。该选项不出现在帮助里，与 `wsl.exe` 一致。
+- **`--` 结束符**：`rwsl -l --`、`rwsl --shutdown --` 被接受；`--` 之后再出现参数按无效选项拒绝（如 `rwsl -l -- -q`、`rwsl --shutdown -- x`）。`--status` / `--version` 仍与 `wsl.exe` 一样忽略尾随参数。
+- **移除 `--mount -b`**：`wsl.h` 虽定义了 `WSL_MOUNT_ARG_BARE_OPTION 'b'`，但 `Mount()` 的 `ArgumentParser` 并未注册它，本机 `wsl.exe --mount x -b` 实测报无效参数；`rwsl` 只接受 `--bare`，保留真正注册的 `-n` / `-t` / `-o` / `-p`。
+- **安装类动词统一提示未实现**：`--uninstall` 也归入未实现动词（不会执行任何卸载操作）；`--install` / `--update` / `--uninstall` 会吞掉其后的选项和位置参数（如 `--install Ubuntu --web-download`、`--update --pre-release`、`--uninstall Ubuntu`），统一打印“未实现，请用系统 wsl.exe”的提示，而不是报无关选项错误。
+
 ### 命令行解析严格对齐（0.11 新增）
 
 对照 `microsoft/WSL` 的 `src/windows/inc/wsl.h` 与 `src/shared/inc/CommandLine.h`（`ArgumentParser`），补齐并收紧以下解析规则：
@@ -191,9 +201,9 @@ rwsl -l -o            # 等价于 rwsl --list --online：列出可安装的发�
 - **`--shutdown` 只接受 `--force`**：`--shutdown` 之后的 token 必须全部是 `--force`（可重复），任何位置参数或其他选项（如 `--shutdown --force x`、`--shutdown -d Ubuntu`、`--shutdown --help`）都被拒绝；`--force` 必须写在 `--shutdown` 之后，单独出现或写在前面（`--force --shutdown`）按无效顶层选项拒绝。
 - **带单个值的顶层动词禁止尾随参数**：`-s|--set-default`、`-t|--terminate`、`--unregister`、`--set-default-version` 在取值后再出现任何 token 都按无效选项拒绝（对应 `ValidateNoMoreArguments`）；同时补上 `--set-default` 的旧别名 `--setdefault`。
 - **`--list` 组合短选项**：`-l -qv`、`--list -qvo` 这类由 `q` / `v` / `o` 组成的短选项簇按 `ArgumentParser` 的逐字符规则展开；`--list` 子解析器不再接受第二个 `-l` / `--list`（`-l -l` 被拒绝），`-qx` 等含未知字符的组合被拒绝。
-- **`--manage` 短别名**：补上 `wsl.h` 中定义的 `-m`（`--move`）与 `-r`（`--resize`），与已有的 `-s`（`--set-sparse`）一致；`--mount` 的 `-b` / `-n` / `-t` / `-o` / `-p` 短别名继续保留（同出自 `wsl.h`，虽然 `wsl.exe --help` 未列出）。
+- **`--manage` 短别名**：补上 `wsl.h` 中定义的 `-m`（`--move`）与 `-r`（`--resize`），与已有的 `-s`（`--set-sparse`）一致；`--mount` 的 `-n` / `-t` / `-o` / `-p` 短别名继续保留（同出自 `wsl.h`，虽然 `wsl.exe --help` 未列出；0.12 起按实测移除 `-b`，只接受 `--bare`）。
 
-`rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
+`rwsl --help` / `rwslpath -h` 可查看完整说明。`--install`、`--update`、`--uninstall`、`--web-download`、`--no-launch`、`--enable-wsl1`、`--fixed-vhd` 等较重的安装类动词暂未实现，会明确提示改用系统 `wsl.exe`。
 
 `rwslpath` 与 `wslpath` 行为一致：
 
@@ -301,7 +311,7 @@ rwsl/
 ## 测试
 
 ```powershell
-cargo test --workspace          # 共 89 个单元测试（Linux 上跑 rwsl-cli 30 + rwsl-core 39 共 69 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
+cargo test --workspace          # 共 91 个单元测试（Linux 上跑 rwsl-cli 32 + rwsl-core 39 共 71 个；Windows 上另含 rwsl-service 的 20 个，含 2 个调试 shell 令牌/SID 测试、2 个在线 manifest 测试、2 个版本信息测试、5 个互操作消息解析/命令行格式化/环境合并/窗口尺寸消息测试）
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -310,7 +320,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## 已知限制
 
-- 尚未实现：`--install` / `--update` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd`；
+- 尚未实现：`--install` / `--update` / `--uninstall` / `--web-download` / `--no-launch` / `--enable-wsl1` / `--fixed-vhd`；
 - `--debug-shell`：非管理员时的管理员提示路径已真机对照；成功连接调试管道后的交互中继需要管理员权限且 WSL 调试 shell 正在运行，本机以普通权限运行，未做真机端到端验证（管道路径读取、令牌 SID/提权判断由单元测试与错误路径覆盖）；
 - `--version`：WSL 3.0.1.0 上 7 行版本信息与 `wsl.exe --version` 完全对齐；其中内核 / WSLg / Direct3D / DXCore 依赖扫描 `libwsl.dll`（回退 `wsl.exe`）里编译期字面量块的固定相对顺序，若未来 WSL 更换编译器布局导致匹配失败，这四行会被省略（不猜测填充）；MSRDC 还会回退 `msrdc.exe` 文件版本。仅在 WSL 3.0.1.0（x64）上真机验证；
 - `rwslpath` 是独立的 Windows 可执行文件，不访问 guest 文件系统，因此只做文本路径翻译，不跟随 Linux 符号链接（真实 `wslpath -w` / `-m` 会调用 `realpath(3)`）；路径规范化、扩展前缀、distro 校验与 NTFS 转义按 `microsoft/WSL/test/linux/unit_tests/wslpath.c` 的用例对齐并由单元测试覆盖。
@@ -335,6 +345,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 - 0.10.0 新增的 `--debug-shell` 与 `-e` / `--shell-type` 解析边界在同一环境真机对照 `wsl.exe`（3.0.1.0，中文系统，普通权限）：`rwsl --debug-shell`、`--debug-shell x`、`--debug-shell --bad`、`--debug-shell -d Ubuntu-24.04`、`--debug-shell --help` 的 stdout 文本与退出码 1 均与 `wsl.exe` 一致（仅程序名按 `rwsl.exe` 提示），`--debug-shell=1` 被拒绝；`-e` / `--exec` 无后续参数、`-d Ubuntu-24.04 -e` 在解析阶段拒绝，`-e ""` / `--exec ""` 无输出退出 0，`-e "" x` / `--exec "" x` 被拒绝；`--shell-type bogus|noprofile|STANDARD|Login` 与 `--shell-type none`（不带命令、带 `-d` 或带空 `--`）全部被拒绝，`--shell-type none -- echo hi`、`standard echo hi`、`login echo hi` 正常执行，`--shell-type=…` 等号写法被拒绝。解析错误的提示文本与输出流（`rwsl` 为 stderr + 退出 1，`wsl.exe` 为本地化 stdout + -1）仍保持 rwsl 自己的风格，未逐字对齐；管理员连接调试管道的成功路径未在本机验证（见已知限制）。
 
 - 0.11.0 的命令行解析收紧与 `wsl.exe`（3.0.1.0）实机抽样 + `microsoft/WSL` 源码（`wsl.h` / `CommandLine.h`）对齐：实机确认 `wsl.exe` 拒绝 `--distribution=…` / `--user=…` / `--cd=…` / `--user=` / `--shell-type=…` / `--debug-shell=1` 等号写法，并拒绝 `--shutdown --force x`；其余边界（各子命令等号形式、`--shutdown` 只允许 `--force`、`--force` 不可前置、`--set-default` / `--terminate` / `--unregister` / `--set-default-version` 禁尾随参数、`--setdefault` 别名、`-l -qv` 组合短选项与 `-l -l` 拒绝、`--manage -m/-r`、`--mount -b/-n/-t/-o/-p`）按同一版本 WSL 源码实现并由 30 个 CLI 单元测试覆盖；0.11.0 发布前本地电脑处于离线状态，未在 0.11.0 二进制上重新逐条执行 `wsl.exe` 对照（Windows 构建与测试由 GitHub Actions 完成）。
+
+- 0.12.0 的帮助 / 隐藏选项 / 终止符边界与 `wsl.exe`（3.0.1.0）实机对照：`wsl --help`、`--help x`、`--help --`、`--help --bad`、`--help -h` 均打印帮助并以 4294967295（-1）退出，`-h` / `-?` 报无效参数，`/?` 被当作 Linux 命令；`--parent-console` 缺参、`abc`、`1` 分别输出本地化错误并以 -1 退出；`wsl -l --` 退出 0，`wsl -l -- -q` 报无效 `-q`；`wsl --status --` / `--version --` 退出 0 且忽略尾随参数；`wsl --mount x -b` 报无效参数而 `-n/-t/-o/-p` 通过解析。Windows 本机构建的 0.12.0 debug 二进制实测：`rwsl --help` 与 `rwsl --help x` 均退出 -1，`rwsl -h` 退出 1，`rwsl --parent-console abc` 退出 1 报无效 PID，`rwsl --parent-console 1 --version` 退出 1 报 `AttachConsole(1) failed`（os error 87），`rwsl --mount none.vhd -b` 退出 1 报无效选项。`--parent-console` 的成功附加路径在本机自动测试环境中未验证：用 Python 辅助进程 `FreeConsole` + `AllocConsole` 后，系统 `wsl.exe` 与 `rwsl` 均得到 `AttachConsole` 句柄无效（os error 6）；失败路径与实现均按 `WslClient.cpp` 的 `FreeConsole` + `AttachConsole` 流程对齐。
 
 ## 许可
 

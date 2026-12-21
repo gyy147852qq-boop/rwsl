@@ -295,11 +295,16 @@ extern "system" {
     ) -> BOOL;
     pub fn GetConsoleMode(hConsoleHandle: HANDLE, lpMode: *mut DWORD) -> BOOL;
     pub fn SetConsoleMode(hConsoleHandle: HANDLE, dwMode: DWORD) -> BOOL;
-    pub fn GetConsoleScreenBufferInfo(hConsoleOutput: HANDLE, lpConsoleScreenBufferInfo: *mut CONSOLE_SCREEN_BUFFER_INFO) -> BOOL;
+    pub fn GetConsoleScreenBufferInfo(
+        hConsoleOutput: HANDLE,
+        lpConsoleScreenBufferInfo: *mut CONSOLE_SCREEN_BUFFER_INFO,
+    ) -> BOOL;
     pub fn GetConsoleCP() -> u32;
     pub fn GetConsoleOutputCP() -> u32;
     pub fn SetConsoleCP(wCodePageID: u32) -> BOOL;
     pub fn SetConsoleOutputCP(wCodePageID: u32) -> BOOL;
+    pub fn FreeConsole() -> BOOL;
+    pub fn AttachConsole(dwProcessId: u32) -> BOOL;
     pub fn GetLastError() -> u32;
     pub fn CloseHandle(hObject: HANDLE) -> BOOL;
     pub fn LocalFree(hMem: *mut c_void) -> *mut c_void;
@@ -453,7 +458,11 @@ extern "system" {
         cbData: u32,
     ) -> i32;
     pub fn RegCloseKey(hKey: HKEY) -> i32;
-    pub fn OpenProcessToken(ProcessHandle: HANDLE, DesiredAccess: u32, TokenHandle: *mut HANDLE) -> BOOL;
+    pub fn OpenProcessToken(
+        ProcessHandle: HANDLE,
+        DesiredAccess: u32,
+        TokenHandle: *mut HANDLE,
+    ) -> BOOL;
     pub fn GetTokenInformation(
         TokenHandle: HANDLE,
         TokenInformationClass: u32,
@@ -471,7 +480,12 @@ extern "system" {
 #[link(name = "version")]
 extern "system" {
     pub fn GetFileVersionInfoSizeW(lptstrFilename: LPCWSTR, lpdwHandle: *mut u32) -> u32;
-    pub fn GetFileVersionInfoW(lptstrFilename: LPCWSTR, dwHandle: u32, dwLen: u32, lpData: *mut c_void) -> BOOL;
+    pub fn GetFileVersionInfoW(
+        lptstrFilename: LPCWSTR,
+        dwHandle: u32,
+        dwLen: u32,
+        lpData: *mut c_void,
+    ) -> BOOL;
     pub fn VerQueryValueW(
         pBlock: *const c_void,
         lpSubBlock: LPCWSTR,
@@ -498,7 +512,6 @@ pub struct VS_FIXEDFILEINFO {
     pub dwFileDateMS: u32,
     pub dwFileDateLS: u32,
 }
-
 
 // ---------------------------------------------------------------------------
 // ws2_32 ? Winsock. WSL hands its std handles (stdin/stdout/stderr/control/
